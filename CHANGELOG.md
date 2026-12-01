@@ -8,6 +8,10 @@ GitHub release.
 
 ## 1.5.1
 
+Security:
+
+- Node.js 24.22.3 → 24.23.0.
+
 Security, called as `wkhtmltopdf`:
 
 - **Addresses wkhtmltopdf never read**: Chromium fetches addresses that wkhtmltopdf's WebKit ignored, which an application that cleans the HTML it converts of `url()`, `src` and `href` leaves in place: `image-set("…")`, `srcset`, preload links, `<video poster>`, an SVG `href` without `xlink:`, and the `url()` of CSS that WebKit did not read (`mask-image`, `@supports`, `:is()`…). They are now taken out of the page, its frames and its style sheets before Chromium reads them ([the full list](https://github.com/pdfkiln/pdfkiln/blob/main/docs/compatibility.md#security)).
