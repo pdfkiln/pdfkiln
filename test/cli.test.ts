@@ -127,6 +127,8 @@ let shownCookie = '';
 const seenCookies = new Map<string, string>();
 // The X-Test and Cookie of each /font/ request, by host and path.
 const fontRequests = new Map<string, string>();
+// And of each /trust/ request.
+const trustRequests = new Map<string, string>();
 // The Cookie and Content-Language of each /xhr/ request, by path.
 const xhrRequests = new Map<string, string>();
 // Each /login/ path, "authorized" once it was.
@@ -179,6 +181,12 @@ before(async () => {
     if (path === '/show-cookie') {
       shownCookie = String(req.headers.cookie ?? 'none');
       return html(`<p>Cookie: ${shownCookie}</p>`);
+    }
+    // A page with an image of each host, and the images (--trust).
+    if (path?.startsWith('/trust/')) {
+      trustRequests.set(`${(req.headers.host ?? '').replace(/:\d+$/, '')}${path}`, `${req.headers['x-test'] ?? 'no header'}, ${req.headers.cookie ?? 'no cookie'}`);
+      if (path === '/trust/page') return html(`<img src="${base}/trust/a.svg"><img src="${other}/trust/b.svg">`);
+      return res.writeHead(200, { 'content-type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
     }
     if (path?.startsWith('/seen/')) {
       seenCookies.set(`${(req.headers.host ?? '').replace(/:\d+$/, '')}${path}`, String(req.headers.cookie ?? 'none'));
@@ -2081,7 +2089,7 @@ describe('native interface', () => {
       const r = await native([url, out]);
       assert.equal(r.code, 1, r.stderr);
       assert.ok(!existsSync(out), 'no PDF');
-      assert.equal(r.stderr, `pdfkiln: error: could not load ${url}: ${host} a private address (--allow-private-network to reach it)\n`);
+      assert.equal(r.stderr, `pdfkiln: error: could not load ${url}: ${host} a private address (--trust ${new URL(url).origin} or --allow-private-network to reach it)\n`);
     }
     const r = await native(['--allow-private-network', `${base}/ok`, out]);
     assert.equal(r.code, 0, r.stderr);
@@ -2113,7 +2121,7 @@ describe('native interface', () => {
         // The relay's 502 and closed tunnels, named.
         [['http://pdfkiln-nonexistent.invalid/'], 'host not found'],
         [['https://pdfkiln-nonexistent.invalid/'], 'host not found'],
-        [[`https://127.0.0.1:${closed}/`], '127.0.0.1 is a private address (--allow-private-network to reach it)'],
+        [[`https://127.0.0.1:${closed}/`], `127.0.0.1 is a private address (--trust https://127.0.0.1:${closed} or --allow-private-network to reach it)`],
         // Chromium's own errors, without the relay; a refused connection on
         // the page itself too.
         [['--allow-private-network', 'http://pdfkiln-nonexistent.invalid/'], 'host not found'],
@@ -2278,6 +2286,66 @@ describe('native interface', () => {
       r = await native([flag!, value!, `${base}/ok`, out]);
       assert.equal(r.code, 1);
       assert.equal(r.stderr, `pdfkiln: ${flag} takes ${message}, not ${value}\n`);
+    }
+  });
+
+  test('--trust: from a page read from a file, --header and --cookie go to the sites trusted, reached at their private address, and to no other', async () => {
+    const out = join(dir, 'native-trust.pdf');
+    const page = file('native/trust.html', `<style>@font-face { font-family: T; src: url(${base}/font/t.woff) } @font-face { font-family: U; src: url(${other}/font/u.woff) }
+      .t { font-family: T } .u { font-family: U }</style><p class="t">t</p><p class="u">u</p><img src="${base}/trust/a.svg"><img src="${other}/trust/b.svg">`);
+    const send = ['--header', 'X-Test: yes', '--cookie', 'session=abc'];
+    // The site trusted only: localhost, private too, stays refused, and the
+    // warning says how to reach it.
+    trustRequests.clear();
+    fontRequests.clear();
+    let r = await native(['--trust', base, ...send, page, out]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(Object.fromEntries([...trustRequests]), { '127.0.0.1/trust/a.svg': 'yes, session=abc' });
+    assert.deepEqual(Object.fromEntries([...fontRequests]), { '127.0.0.1/font/t.woff': 'yes, session=abc' });
+    assert.ok(r.stderr.includes(`could not load ${other}/trust/b.svg: localhost resolves to a private address (--trust ${other} or --allow-private-network to reach it)`), r.stderr);
+    // Every private address open: the other host is reached, without either.
+    trustRequests.clear();
+    fontRequests.clear();
+    r = await native(['--trust', base, '--allow-private-network', ...send, page, out]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(Object.fromEntries([...trustRequests].sort()), { '127.0.0.1/trust/a.svg': 'yes, session=abc', 'localhost/trust/b.svg': 'no header, no cookie' });
+    assert.deepEqual(Object.fromEntries([...fontRequests].sort()), { '127.0.0.1/font/t.woff': 'yes, session=abc', 'localhost/font/u.woff': 'no header, no cookie' });
+    // Without --trust, a page read from a file has no host: neither goes
+    // anywhere.
+    trustRequests.clear();
+    r = await native(['--allow-private-network', ...send, page, out]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(Object.fromEntries([...trustRequests].sort()), { '127.0.0.1/trust/a.svg': 'no header, no cookie', 'localhost/trust/b.svg': 'no header, no cookie' });
+  });
+
+  test('--trust: an origin, another port of its host staying refused; several sites; an input given by its address; only http and https', async () => {
+    const out = join(dir, 'native-trust-url.pdf');
+    let hits = 0;
+    const second = createServer((_req, res) => {
+      hits++;
+      res.writeHead(200, { 'content-type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+    });
+    await new Promise<void>((ok) => second.listen(0, '127.0.0.1', ok));
+    const port = (second.address() as AddressInfo).port;
+    try {
+      const page = file('native/trust-port.html', `<img src="http://127.0.0.1:${port}/x.svg">`);
+      const r = await native(['--trust', base, page, out]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(hits, 0);
+      assert.ok(r.stderr.includes(`127.0.0.1 is a private address (--trust http://127.0.0.1:${port} or`), r.stderr);
+    } finally {
+      await new Promise<void>((ok) => second.close(() => ok()));
+    }
+    // The input's host, trusted for its private address, and another site:
+    // both get --header and --cookie.
+    trustRequests.clear();
+    let r = await native(['--trust', base, '--trust', other, '--header', 'X-Test: yes', '--cookie', 'session=abc', `${base}/trust/page`, out]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(Object.fromEntries([...trustRequests].sort()), { '127.0.0.1/trust/a.svg': 'yes, session=abc', '127.0.0.1/trust/page': 'yes, session=abc', 'localhost/trust/b.svg': 'yes, session=abc' });
+    for (const bad of ['example.org', 'file:///tmp/x', 'ftp://example.org/']) {
+      r = await native(['--trust', bad, `${base}/ok`, out]);
+      assert.equal(r.code, 1);
+      assert.equal(r.stderr, `pdfkiln: --trust takes an http or https address, not ${bad}\n`);
     }
   });
 
@@ -2630,7 +2698,7 @@ print(json.dumps({"go": d[0].get_text("words")[0][:2], "page": l["page"], "x": w
       // A private address is refused by default, as for any input.
       let r = await native([doc, out]);
       assert.equal(r.code, 1);
-      assert.equal(r.stderr, `pdfkiln: error: could not load ${doc}: 127.0.0.1 is a private address (--allow-private-network to reach it)\n`);
+      assert.equal(r.stderr, `pdfkiln: error: could not load ${doc}: 127.0.0.1 is a private address (--trust ${base} or --allow-private-network to reach it)\n`);
       // Through a redirect; --header and --cookie go to its host, its image
       // included.
       mdRequest = mdImageRequest = '';
@@ -2798,7 +2866,7 @@ print(json.dumps({"go": d[0].get_text("words")[0][:2], "page": l["page"], "x": w
       assert.deepEqual((await contents(out)).sizes, [A4, CARD, CARD]);
       r = await native([page, `${base}/terms.pdf`, out]);
       assert.equal(r.code, 1);
-      assert.equal(r.stderr, `pdfkiln: error: could not load ${base}/terms.pdf: 127.0.0.1 is a private address (--allow-private-network to reach it)\n`);
+      assert.equal(r.stderr, `pdfkiln: error: could not load ${base}/terms.pdf: 127.0.0.1 is a private address (--trust ${base} or --allow-private-network to reach it)\n`);
       r = await native(['--allow-private-network', page, `${base}/fake.pdf`, out]);
       assert.equal(r.code, 1);
       assert.equal(r.stderr, `pdfkiln: error: could not load ${base}/fake.pdf: not a PDF\n`);

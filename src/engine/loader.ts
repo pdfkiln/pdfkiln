@@ -17,6 +17,7 @@ import { cleanDataUrl, cleanDocument } from './webkit534-loads.js';
 import { canonical, contentType, FileAccess, filePath, qtPath, readLocal } from './files.js';
 import type { GenericFamilies } from './fonts.js';
 import { BlockedAddress, CertificateError, relayGet, relayRequest, type ClientCert, type RelayProxy } from './relay.js';
+import type { Trust } from './trust.js';
 import { isBlock, Withheld } from './withheld.js';
 
 export interface Reporter {
@@ -74,6 +75,9 @@ export interface LoadSpec {
   // when the page printed is not it: Markdown read from a URL, header
   // pages printed in a page of their own.
   site?: string;
+  // The native --trust: hosts that --header and --cookie go to besides the
+  // page's own, and origins reached even at a private address.
+  trust?: Trust;
   // Chromium's proxy (--proxy, --bypass-proxy-for), which the fonts
   // fetched here go through as the page's other requests do.
   proxy?: RelayProxy;
@@ -97,6 +101,14 @@ const isReport = (type?: string) => type === 'Ping' || type === 'CSPViolationRep
 // and a redirect to another site took the input's whole address, its query
 // included (measured, Chromium 158).
 const ownHeaders = (h: Record<string, string>) => Object.entries(h).filter(([name]) => !/^referer$/i.test(name)).map(([name, value]) => ({ name, value }));
+
+// A Cookie line: the cookies of `line`, then the given ones, which replace
+// those of the same name.
+function withCookies(line: string | undefined, given: [string, string][]): string {
+  const names = new Set(given.map(([name]) => name));
+  const kept = (line ?? '').split(';').map((c) => c.trim()).filter((c) => c && !names.has(c.split('=')[0]!.trim()));
+  return [...kept, ...given.map(([name, value]) => `${name}=${value}`)].join('; ');
+}
 
 // Requests whose cookies stay Chromium's (LoadSpec.qtCookies): their
 // credentials decide, which the Fetch domain does not tell. Qt's WebKit
@@ -428,16 +440,27 @@ export async function openPage(context: BrowserContext, spec: LoadSpec, out: Rep
     // redirects, a login on another site for instance, and that request
     // only: not a page the input then goes to (a meta refresh), nor a frame
     // loaded apart, whose address is the frame's (src/engine/frames.ts).
-    const here = onInputHost(url);
+    // A host of --trust is as the input's.
+    const trusted = !onInputHost(url) && onTrusted(url);
+    const here = onInputHost(url) || trusted;
     const sentHere = !spec.qtCookies && here && Boolean(e.networkId && elsewhere.has(e.networkId)) && !(spec.isMain && pageHop);
     if (e.networkId && !here && /^https?:/.test(url)) elsewhere.add(e.networkId);
-    // The native --header: with every request to the page's host, in place
-    // of the browser's own of the same name, and to no other host.
-    const site = Boolean(spec.siteHeaders?.length) && here && !sentHere;
+    // The native --header: with every request to the page's host and to
+    // those of --trust, in place of the browser's own of the same name, and
+    // to no other host. --cookie goes to a host of --trust as a header:
+    // Chromium holds it for the input's host only, and a page opened from a
+    // file is another site to every server.
+    const trustCookie = trusted && !sentHere && load.cookies.length > 0;
+    const site = (Boolean(spec.siteHeaders?.length) || trustCookie) && here && !sentHere;
     if (site) {
-      const names = new Set(spec.siteHeaders!.map(([name]) => name.toLowerCase()));
+      const names = new Set((spec.siteHeaders ?? []).map(([name]) => name.toLowerCase()));
       headers = (headers ?? ownHeaders(request.headers)).filter((h) => !names.has(h.name.toLowerCase()));
-      for (const [name, value] of spec.siteHeaders!) headers.push({ name, value });
+      for (const [name, value] of spec.siteHeaders ?? []) headers.push({ name, value });
+      if (trustCookie) {
+        const line = headers.find((h) => /^cookie$/i.test(h.name))?.value;
+        headers = headers.filter((h) => !/^cookie$/i.test(h.name));
+        headers.push({ name: 'Cookie', value: withCookies(line, load.cookies) });
+      }
     }
     // Chromium holds --cookie for the input's host and would add it: the
     // cookies it would send, but those, and none of SameSite Strict.
@@ -478,9 +501,13 @@ export async function openPage(context: BrowserContext, spec: LoadSpec, out: Rep
     return spec.qtCookies.line(cookies, url, everywhere);
   };
 
-  // The input's host, the only one the native --header and --cookie go to.
+  // The input's host, which the native --header and --cookie go to, with
+  // those of --trust, and no other.
   const inputHost = URL.parse(spec.site ?? spec.url)?.hostname;
   const onInputHost = (url: string) => Boolean(inputHost) && URL.parse(url)?.hostname === inputHost;
+  const onTrusted = (url: string) => !spec.qtCookies && Boolean(spec.trust?.hasHost(url));
+  // And the origins of --trust, reached even at a private address.
+  const allows = spec.trust ? (host: string, port: number) => spec.trust!.allows(host, port) : undefined;
 
   // A font is fetched here, where Chromium adds nothing: its headers for
   // its host only, as the page's other requests have them. wkhtmltopdf's
@@ -492,10 +519,14 @@ export async function openPage(context: BrowserContext, spec: LoadSpec, out: Rep
       return cookie ? { cookie } : {};
     }
     const url = e.request.url;
-    if (!onInputHost(url)) return {};
+    const trusted = !onInputHost(url) && onTrusted(url);
+    if (!onInputHost(url) && !trusted) return {};
     const { cookies } = await cdp.send('Network.getCookies', { urls: [url] });
     const h: Record<string, string> = {};
-    if (cookies.length) h.cookie = cookies.sort((a, b) => b.path.length - a.path.length).map((c) => `${c.name}=${c.value}`).join('; ');
+    const held = cookies.length ? cookies.sort((a, b) => b.path.length - a.path.length).map((c) => `${c.name}=${c.value}`).join('; ') : undefined;
+    // --cookie on a host of --trust, which Chromium does not hold.
+    const line = trusted && load.cookies.length ? withCookies(held, load.cookies) : held;
+    if (line) h.cookie = line;
     for (const [name, value] of spec.siteHeaders ?? []) h[name] = value;
     return h;
   };
@@ -559,6 +590,7 @@ export async function openPage(context: BrowserContext, spec: LoadSpec, out: Rep
       // --password for a server that asks.
       const r = await relayRequest(request.url, {
         block: spec.blockPrivateNetwork,
+        allows,
         method: body ? 'POST' : request.method,
         headers: h,
         body: sent,
@@ -603,6 +635,7 @@ export async function openPage(context: BrowserContext, spec: LoadSpec, out: Rep
       // --password for a server that asks.
       const r = await relayGet(request.url, {
         block: spec.blockPrivateNetwork,
+        allows,
         headers: { 'user-agent': request.headers['User-Agent'] ?? '', ...(load.repeatCustomHeaders ? Object.fromEntries(load.customHeaders) : {}) },
         hostHeaders,
         // wkhtmltopdf's cookies at each hop of a redirect, as for its other

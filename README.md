@@ -134,12 +134,13 @@ pdfkiln --factur-x invoice.xml invoice.html invoice.pdf   # a Factur-X or ZUGFeR
 pdfkiln --user-password "$PW" payslip.html payslip.pdf    # encrypted, AES-256
 pdfkiln --tagged --outline guide.html guide.pdf           # for screen readers, with bookmarks
 pdfkiln --wait-for "#chart" dashboard.html dashboard.pdf  # once the page has added #chart
+pdfkiln --trust https://example.com page.html page.pdf    # --cookie and --header to example.com only
 ```
 
 - **Markdown** in GitHub's dialect (tables, task lists, alerts, footnotes, emoji, raw HTML), math and coloured code included, laid out for paper; its front matter gives the title, author and language.
 - **PDF/A** at level 2b, 2u, 3b or 3u, refused rather than labelled when the page cannot conform. **Factur-X and ZUGFeRD**: the invoice's XML, from the invoicing software, attached to a PDF/A-3: the page a person reads and the data a program reads, in one file.
 - **Images** of the whole page, of the window or of one element; **PDF inputs**, their pages kept as they are, links included; **passwords**, in AES-256, with restrictions for whoever opens the PDF without the owner's.
-- **Secure by default**: no local file but the page itself, no private address, nothing from a server whose certificate does not verify, unless an option allows it; `--header` and `--cookie` go to the input's host only.
+- **Secure by default**: no local file but the page itself, no private address, nothing from a server whose certificate does not verify, unless an option allows it; `--header` and `--cookie` go to the input's host only, and to the sites of `--trust`, reached even at a private address.
 
 Libraries call `wkhtmltopdf`, which keeps the options of wkhtmltopdf 0.12.6 and adds none: these are reached by calling `pdfkiln`. `pdfkiln --help` lists them all, and [docs/native.md](docs/native.md) gives their rules. This interface is young: unlike the wkhtmltopdf command line, it may change in a minor version, and the version's notes (`CHANGELOG.md`) say so first.
 

@@ -13,14 +13,16 @@
 //   print dialog does: the paper keeps its size and its margins, and holds
 //   a page as much wider, whose width its media queries see; the window
 //   the page loads in follows, the paper at that scale;
-// - --header and --cookie go with the requests to the input's host, and
-//   to no other; --wait-for waits for an element before the delay;
+// - --header and --cookie go with the requests to the input's host and to
+//   the sites of --trust, and to no other; --wait-for waits for an element
+//   before the delay;
 // - --tagged keeps the structure tree; --outline adds bookmarks;
 // - the JavaScript delay of the compatible mode, cut short once nothing
 //   can change the page, 1000 ms at most by default;
 // - secure by default: a page reads no local file but itself unless --allow
 //   or --enable-local-file-access, reaches no loopback, private or
-//   link-local address unless --allow-private-network, and loads nothing
+//   link-local address unless --allow-private-network (or, for the origin
+//   of a site of --trust, that origin only), and loads nothing
 //   from a server whose certificate does not verify unless
 //   --allow-invalid-certificates;
 // - an input that does not load fails: exit 1, no PDF; with
@@ -58,6 +60,7 @@ import { deadline, launch, LaunchError, removeQuietly, type Session } from '../e
 import { filePath } from '../engine/files.js';
 import { markFrames, printApart, printer } from '../engine/frames.js';
 import { openPage, type Failure, type Reporter } from '../engine/loader.js';
+import { Trust } from '../engine/trust.js';
 import { BlockedAddress, CertificateError, relayRequest, startRelay, type Relay } from '../engine/relay.js';
 import type { FrontMatter } from '../markdown/frontmatter.js';
 import { MARGIN_LEFT_CM, MARGIN_TOP_CM } from '../markdown/style.js';
@@ -157,9 +160,15 @@ Waiting for the page:
   --wait-for <selector>       First wait for an element matching this selector
   --timeout <seconds>         Give up after this long (default: 120; 0: none)
 
-Requests to the input's host, and no other (repeatable):
+Requests to the input's host and to those of --trust, and no other
+(repeatable):
   --header "<name>: <value>"  Send this HTTP header
   --cookie <name>=<value>     Send this cookie
+  --trust <url>               Trust this site: --header and --cookie go to
+                              it too (the only site of a page read from a
+                              file), and pages may reach it at a private
+                              address, on its port only; its certificate is
+                              checked as any other
 
 Access, refused by default:
   --allow <path>              Let local pages read files under this path
@@ -341,6 +350,7 @@ export async function nativeMain(args: string[]): Promise<number> {
         'wait-for': { type: 'string' },
         header: { type: 'string', multiple: true },
         cookie: { type: 'string', multiple: true },
+        trust: { type: 'string', multiple: true },
         allow: { type: 'string', multiple: true },
         'enable-local-file-access': { type: 'boolean' },
         'allow-private-network': { type: 'boolean' },
@@ -530,6 +540,15 @@ export async function nativeMain(args: string[]): Promise<number> {
     }
     cookies.push([m[1]!, m[2]!]);
   }
+  // --trust: sites that --header and --cookie go to besides the input's
+  // host, the only ones for a page read from a file, and whose origin is
+  // reached even at a private address.
+  const trust = Trust.from(v.trust ?? []);
+  if (!(trust instanceof Trust)) {
+    stderr(`pdfkiln: --trust takes an http or https address, not ${trust.bad}\n`);
+    return 1;
+  }
+  const allows = trust.size ? (host: string, port: number) => trust.allows(host, port) : undefined;
   // --pdfa and --factur-x, checked now: a mistake costs no render.
   let archived: ArchiveRequest | undefined;
   if (v.pdfa !== undefined || v['factur-x'] !== undefined) {
@@ -605,7 +624,7 @@ export async function nativeMain(args: string[]): Promise<number> {
     const host = URL.parse(url)?.hostname ?? '';
     const e = typeof f === 'number' && f !== 403 && f !== 502 ? f : relay?.failure(host) ?? f;
     if (e instanceof BlockedAddress) {
-      return `${host} ${isIP(host.replace(/^\[|\]$/g, '')) ? 'is' : 'resolves to'} a private address (--allow-private-network to reach it)`;
+      return `${host} ${isIP(host.replace(/^\[|\]$/g, '')) ? 'is' : 'resolves to'} a private address (--trust ${URL.parse(url)?.origin} or --allow-private-network to reach it)`;
     }
     if (typeof e === 'number') return `HTTP ${e}`;
     // A font, refused here: the system's name of the reason.
@@ -687,7 +706,7 @@ export async function nativeMain(args: string[]): Promise<number> {
       pdfFiles.set(i, doc);
     }
     if (pdfFiles.size) step('pdf');
-    if (blockPrivate && chromium) relay = await startRelay();
+    if (blockPrivate && chromium) relay = await startRelay(allows);
     step('relay');
     if (v['no-sandbox'] && chromium) out.warning("Chromium's sandbox is off (--no-sandbox)");
     if (chromium) session = await launch({
@@ -714,19 +733,20 @@ export async function nativeMain(args: string[]): Promise<number> {
     stop = session ? deadline(session, timeout, late) : timer(timeout, late);
     const context = session?.browser.defaultBrowserContext();
     // A Markdown URL, fetched here with the relay's check at every redirect
-    // and Chromium's user agent; --header and --cookie go to its host
-    // only, as with a page. A redirect elsewhere than http(s) is its status.
+    // and Chromium's user agent; --header and --cookie go to its host and
+    // to those of --trust only, as with a page. A redirect elsewhere than
+    // http(s) is its status.
     const userAgent = session ? await session.browser.userAgent() : '';
     const fetchUrl = async (start: string): Promise<{ status: number; body: Buffer; url: string }> => {
       const host = URL.parse(start)?.hostname;
       let at = start;
       for (let hop = 0; ; hop++) {
         const h: Record<string, string> = { 'user-agent': userAgent };
-        if (URL.parse(at)?.hostname === host) {
+        if (URL.parse(at)?.hostname === host || trust.hasHost(at)) {
           for (const [name, value] of headers) h[name.toLowerCase()] = value;
           if (cookies.length) h.cookie = cookies.map(([name, value]) => `${name}=${value}`).join('; ');
         }
-        const r = await relayRequest(at, { block: blockPrivate, insecure, headers: h });
+        const r = await relayRequest(at, { block: blockPrivate, allows, insecure, headers: h });
         const location = r.headers.find(([k]) => k.toLowerCase() === 'location')?.[1];
         const next = location && r.status >= 300 && r.status < 400 && hop < 10 ? URL.parse(location, at) : null;
         if (next && /^https?:$/.test(next.protocol)) {
@@ -862,6 +882,7 @@ export async function nativeMain(args: string[]): Promise<number> {
         // header, as --header does.
         siteHeaders: site && cookies.length ? [...headers, ['Cookie', cookies.map(([name, value]) => `${name}=${value}`).join('; ')]] : headers,
         site,
+        trust: trust.size ? trust : undefined,
         css,
         waitFor: v['wait-for'],
       }, out);

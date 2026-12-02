@@ -3,7 +3,7 @@
 Called as `pdfkiln`, PDFKiln offers its own interface, with modern print defaults: print media, paper size, margins, headers and footers from the page's CSS (`@page` and its margin boxes). Its options give what the page cannot say itself, and `pdfkiln --help` lists them all:
 
 - for the page: a style sheet of your own (`--css`), its screen rules (`--media screen`), its scale on the paper (`--scale`, below), an element to wait for (`--wait-for`);
-- for its requests: headers and cookies for the input's host (`--header`, `--cookie`), and no PDF rather than one without an image, a font or a style sheet that did not load (`--fail-on-resource-error`);
+- for its requests: headers and cookies for the input's host and the sites you trust (`--header`, `--cookie`, `--trust`, below), and no PDF rather than one without an image, a font or a style sheet that did not load (`--fail-on-resource-error`);
 - for the PDF: its title, author, subject and keywords (`--title`, `--author`, `--subject`, `--keywords`), bookmarks from the headings (`--outline`), a tagged PDF for screen readers, from one input (`--tagged`), PDF/A and Factur-X or ZUGFeRD invoices (`--pdfa`, `--factur-x`), and a password (`--user-password`, `--owner-password`), each below;
 - images instead of a PDF, and PDFs made elsewhere among the inputs, below too.
 
@@ -72,7 +72,7 @@ pdfkiln cover.pdf report.md annex.pdf report.pdf
 
 - A PDF's links to its own pages keep working, and with `--outline` its bookmarks join those of the printed pages. Scripts and attached files stay out: those of its catalog (a script run on opening, attached files, a form) and of its pages (a script run on an event, a link that runs a script or starts a program, a file attached to a page). A bookmark that leads nowhere, a folder for instance, goes to its first child's page. With a PDF first, the document takes its title.
 - PDFs alone are merged without starting Chromium.
-- A PDF from a URL is fetched under the rules of a page: no private address without `--allow-private-network`, its certificate checked unless `--allow-invalid-certificates`, `--header` and `--cookie` for its host.
+- A PDF from a URL is fetched under the rules of a page: no private address without `--allow-private-network` or `--trust`, its certificate checked unless `--allow-invalid-certificates`, `--header` and `--cookie` for its host and those of `--trust`.
 - With `--pdfa` or `--factur-x`, a PDF input must be PDF/A itself, as its metadata declares: an invoice in Factur-X with its terms of sale in one file, `pdfkiln --factur-x invoice.xml invoice.html terms.pdf invoice.pdf`. PDFKiln checks the fonts of every page and takes the rest on the PDF's word. Refused: a PDF that is not PDF/A (export it as PDF/A-2b or 3b where it is made), a PDF/A for print, in CMYK (PDFKiln's PDF/A is in sRGB), PDF/A-4, and for a level of part 2, a PDF/A-3 with a file attached to its pages.
 - Refused too: an encrypted PDF (PDFKiln does not remove a password or restrictions), a file that is not a PDF, a PDF on the standard input, and a PDF input for an image or with `--tagged`.
 
@@ -92,6 +92,8 @@ pdfkiln --owner-password "$OWNER" --no-copy --no-modify quote.html quote.pdf
 ## Security
 
 Called as `pdfkiln`, the defaults are secure: a page reads no local file but itself unless `--enable-local-file-access` or `--allow <path>` says so, and reaches no loopback, private or link-local address, checked after DNS resolution, unless `--allow-private-network` is given. Nor does it load anything from a server whose certificate does not verify, unless `--allow-invalid-certificates` is given. `--header` and `--cookie` go with the requests to the input's host only: never to another site, nor with a request that another site sends to that host by a redirect, which that site chose; only the input's own request keeps them through its redirects, a login on another site for instance. An input that does not load, refused or in HTTP error, fails the conversion: exit 1, no PDF; with `--fail-on-resource-error`, so does a resource of the page. The conversion stops after 120 s (`--timeout`), and Chromium's sandbox is on (`--no-sandbox`, not recommended).
+
+`--trust <url>`, repeatable, names a site of yours. `--header` and `--cookie` go to its host as to the input's, by the same rules, and to it alone from a page read from a file or the standard input, which has no host. Pages may reach it at a private address, on its port only: the other ports of that host and the other private addresses stay refused, where `--allow-private-network` opens them all. Its certificate is checked as any other's. An application that prints a page it renders itself, with the user's session cookie, gives its own address: `pdfkiln --trust https://example.org --cookie SESS…=… page.html page.pdf` sends the cookie to example.org and nowhere else.
 
 ## Frames of another origin
 

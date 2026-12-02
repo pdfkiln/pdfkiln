@@ -81,14 +81,28 @@ export async function checkedAddresses(host: string, block: boolean): Promise<{ 
   return found;
 }
 
-export async function checkedAddress(host: string, block: boolean): Promise<{ address: string; family: number }> {
-  return (await checkedAddresses(host, block))[0]!;
-}
-
 // Errors after which the next address of the host is tried, as a browser
 // does: localhost is often ::1 first, and a server may listen on 127.0.0.1
 // only.
 const NEXT_ADDRESS = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL', 'EAFNOSUPPORT']);
+
+// A connection to the first of the checked addresses that takes it.
+async function connectFirst(addrs: { address: string; family: number }[], port: number): Promise<Socket> {
+  for (const [i, a] of addrs.entries()) {
+    try {
+      return await new Promise<Socket>((ok, fail) => {
+        const s = connect({ host: a.address, family: a.family, port }, () => {
+          s.off('error', fail);
+          ok(s);
+        });
+        s.once('error', fail);
+      });
+    } catch (e) {
+      if (i === addrs.length - 1 || !NEXT_ADDRESS.has((e as NodeJS.ErrnoException).code ?? '')) throw e;
+    }
+  }
+  throw new Error('no address');
+}
 
 export interface Relay {
   url: string; // for --proxy-server
@@ -99,7 +113,9 @@ export interface Relay {
   close(): Promise<void>;
 }
 
-export async function startRelay(): Promise<Relay> {
+// allows: a host and port reached even at a private address (the native
+// --trust, src/engine/trust.ts).
+export async function startRelay(allows?: (host: string, port: number) => boolean): Promise<Relay> {
   // By host, an IPv6 address without its brackets.
   const failures = new Map<string, Error>();
   const bare = (host: string) => host.replace(/^\[|\]$/g, '');
@@ -115,13 +131,13 @@ export async function startRelay(): Promise<Relay> {
       return;
     }
     try {
-      const addr = await checkedAddress(target.hostname, true);
+      // Each address in turn, as a browser does (NEXT_ADDRESS).
+      const port = Number(target.port) || 80;
+      const socket = await connectFirst(await checkedAddresses(target.hostname, !allows?.(target.hostname, port)), port);
       const headers = { ...req.headers };
       delete headers['proxy-connection'];
       const up = httpRequest({
-        host: addr.address,
-        family: addr.family,
-        port: target.port || 80,
+        createConnection: () => socket,
         method: req.method,
         path: target.pathname + target.search,
         headers,
@@ -146,21 +162,21 @@ export async function startRelay(): Promise<Relay> {
   // HTTPS and WebSocket: a tunnel to the checked address.
   server.on('connect', async (req, client: Socket, head: Buffer) => {
     const [host, port] = splitHostPort(req.url ?? '');
+    let up: Socket | undefined;
+    client.on('error', () => up?.destroy());
     try {
-      const addr = await checkedAddress(host, true);
-      let open = false;
-      const up = connect({ host: addr.address, port: Number(port) || 443 }, () => {
-        open = true;
-        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        up.write(head);
-        up.pipe(client);
-        client.pipe(up);
-      });
-      up.on('error', (e) => {
-        if (!open) failed(host, e);
-        client.destroy();
-      });
-      client.on('error', () => up.destroy());
+      const p = Number(port) || 443;
+      up = await connectFirst(await checkedAddresses(host, !allows?.(host, p)), p);
+      if (client.destroyed) {
+        up.destroy();
+        return;
+      }
+      const tunnel = up;
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      tunnel.write(head);
+      tunnel.pipe(client);
+      client.pipe(tunnel);
+      tunnel.on('error', () => client.destroy());
     } catch (e) {
       failed(host, e);
       client.end(`HTTP/1.1 ${e instanceof BlockedAddress ? 403 : 502} Refused\r\n\r\n`);
@@ -367,6 +383,9 @@ async function socks5(proxy: Upstream, host: string, port: number): Promise<Sock
 
 export interface RelayOptions {
   block: boolean;
+  // A host and port reached even at a private address (the native
+  // --trust).
+  allows?: (host: string, port: number) => boolean;
   method?: string;
   headers?: Record<string, string>;
   // Headers for this URL's host only, over those of the same name: left
@@ -426,7 +445,7 @@ export async function relayRequest(url: string, opts: RelayOptions, hops = 0, an
     const socket = via.type === 'http' ? await tunnel(via, host, port) : await socks5(via, host, port);
     r = await send({ host, port, createConnection: () => (https ? tlsConnect({ socket, host, ...tls }) : socket) });
   } else {
-    const addrs = await checkedAddresses(host, opts.block);
+    const addrs = await checkedAddresses(host, opts.block && !opts.allows?.(host, port));
     for (const [i, addr] of addrs.entries()) {
       try {
         r = await send({ host: addr.address, family: addr.family, port, ...tls });

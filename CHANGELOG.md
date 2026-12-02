@@ -6,6 +6,16 @@ A version that changes Chromium says so under Security: the two versions,
 and a link to Google's release notes. Up to 1.0.2, see each version's
 GitHub release.
 
+## 1.6.0
+
+Called as `pdfkiln`, what is new:
+
+- **`--trust <url>`**, repeatable: `--header` and `--cookie` go to this site too, and to it alone from a page read from a file or the standard input, which has no host; pages may reach it at a private address, on its port only, where `--allow-private-network` opens them all. For an application that prints a page it renders itself, with the user's session cookie: `pdfkiln --trust https://example.org --cookie SESS…=… page.html page.pdf` sends the cookie to example.org and nowhere else. A private address refused now names `--trust` in its message.
+
+Bugs fixed:
+
+- **A site whose first address does not answer**, as a host with an IPv6 address on a machine without IPv6, did not load called as `pdfkiln`, or called as `wkhtmltopdf` with `--kiln-block-private-network`: its next address is now tried, as a browser does.
+
 ## 1.5.1
 
 Security:
