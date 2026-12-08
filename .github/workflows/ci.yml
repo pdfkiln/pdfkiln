@@ -400,18 +400,35 @@ jobs:
 
       # The installer (packaging/windows/pdfkiln.iss), installed silently
       # where the old wkhtmltopdf installer went, run, installed again over
-      # itself as an update is, and uninstalled.
-      - name: Windows installer, built, installed and tested (Windows)
+      # itself as an update is, and uninstalled. In five steps, each with
+      # its own time limit: the runner was lost twice during this work (CI
+      # of 23/11 and 01/12/2026), each time after 55 minutes and without a
+      # log, where all of it takes 2 to 4 minutes. A step that hangs now
+      # fails with its log, and a lost runner shows the step it was in.
+      - name: Inno Setup (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Windows installer, built (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
         shell: pwsh
         run: |
-          choco install innosetup -y --no-progress
           $src = (Get-ChildItem dist/package -Directory | Select-Object -First 1).FullName + '\wkhtmltopdf'
           $version = node -p "require('./package.json').version"
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" "/DSource=$src" "/DOutput=$PWD\dist\package" packaging\windows\pdfkiln.iss
           if ($LASTEXITCODE) { exit 1 }
           $setup = (Get-ChildItem dist/package/*-setup.exe).FullName
           "$((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower())  $(Split-Path $setup -Leaf)" | Out-File -Encoding ascii "$setup.sha256"
+
+      - name: Windows installer, installed and run (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/package/*-setup.exe).FullName
           Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=addtopath', "/LOG=$PWD\install.log" -Wait
           $exe = "$env:ProgramFiles\wkhtmltopdf\bin\wkhtmltopdf.exe"
           & $exe --version
@@ -420,9 +437,17 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           '<h1>installed</h1>' | & $exe -q - installed.pdf
           if ($LASTEXITCODE -or -not (Get-Content installed.pdf -TotalCount 1).StartsWith('%PDF-')) { exit 1 }
-          # An update over the version before: what that version had and
-          # this one has not goes (a file of Chromium, a license), and the
-          # program still works.
+
+      # An update over the version before: what that version had and this
+      # one has not goes (a file of Chromium, a license), and the program
+      # still works.
+      - name: Windows installer, installed again as an update (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/package/*-setup.exe).FullName
+          $exe = "$env:ProgramFiles\wkhtmltopdf\bin\wkhtmltopdf.exe"
           $chromium = "$env:ProgramFiles\wkhtmltopdf\bin\chromium"
           $licenses = "$env:ProgramFiles\wkhtmltopdf\licenses"
           Set-Content "$chromium\stale.dll" 'stale'
@@ -431,11 +456,18 @@ jobs:
           if ((Test-Path "$chromium\stale.dll") -or (Test-Path "$licenses\stale.txt")) { Write-Error 'files of the version before left'; exit 1 }
           '<h1>updated</h1>' | & $exe -q - updated.pdf
           if ($LASTEXITCODE -or -not (Get-Content updated.pdf -TotalCount 1).StartsWith('%PDF-')) { exit 1 }
+
+      - name: Windows installer, uninstalled (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $exe = "$env:ProgramFiles\wkhtmltopdf\bin\wkhtmltopdf.exe"
+          $chromium = "$env:ProgramFiles\wkhtmltopdf\bin\chromium"
           # What Chromium writes beside itself goes with the uninstall.
           Set-Content "$chromium\debug.log" 'log'
           # A file still in use would need a restart, which /VERYSILENT makes
-          # without asking: never on a runner (one lost its connection during
-          # this step, CI of 23/11/2026). What still runs from the folder.
+          # without asking: never on a runner. What still runs from the folder.
           Get-Process | Where-Object { $_.Path -like "$env:ProgramFiles\wkhtmltopdf\*" } | Format-Table Id, Path -AutoSize
           Start-Process "$env:ProgramFiles\wkhtmltopdf\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$PWD\uninstall.log" -Wait
           Start-Sleep 5
