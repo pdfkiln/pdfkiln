@@ -12,6 +12,10 @@ Called as `pdfkiln`, what is new:
 
 - **`--trust <url>`**, repeatable: `--header` and `--cookie` go to this site too, and to it alone from a page read from a file or the standard input, which has no host; pages may reach it at a private address, on its port only, where `--allow-private-network` opens them all. For an application that prints a page it renders itself, with the user's session cookie: `pdfkiln --trust https://example.org --cookie SESS…=… page.html page.pdf` sends the cookie to example.org and nowhere else. A private address refused now names `--trust` in its message.
 
+Security:
+
+- Chromium 158.0.8127.88 → 159.0.8154.59.
+
 Bugs fixed:
 
 - **A site whose first address does not answer**, as a host with an IPv6 address on a machine without IPv6, did not load called as `pdfkiln`, or called as `wkhtmltopdf` with `--kiln-block-private-network`: its next address is now tried, as a browser does.
