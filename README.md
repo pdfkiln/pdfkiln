@@ -135,6 +135,7 @@ pdfkiln --user-password "$PW" payslip.html payslip.pdf    # encrypted, AES-256
 pdfkiln --tagged --outline guide.html guide.pdf           # for screen readers, with bookmarks
 pdfkiln --wait-for "#chart" dashboard.html dashboard.pdf  # once the page has added #chart
 pdfkiln --trust https://example.com page.html page.pdf    # --cookie and --header to example.com only
+pdfkiln --cookie-env SID https://example.com me.pdf       # the cookie in $SID, off the command line
 ```
 
 - **Markdown** in GitHub's dialect (tables, task lists, alerts, footnotes, emoji, raw HTML), math and coloured code included, laid out for paper; its front matter gives the title, author and language.

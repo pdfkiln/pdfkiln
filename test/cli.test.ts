@@ -2289,6 +2289,35 @@ describe('native interface', () => {
     }
   });
 
+  test('--header-env and --cookie-env: the same from environment variables, whose values no message shows; a name given twice is an error', async () => {
+    const out = join(dir, 'native-env.pdf');
+    const env = { PDFKILN_TEST_HEADER: 'X-Test: yes', PDFKILN_TEST_COOKIE: 'session=abc' };
+    let r = await native(['--allow-private-network', '--header-env', 'PDFKILN_TEST_HEADER', '--cookie-env', 'PDFKILN_TEST_COOKIE', `${base}/headers`, out], '', env);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual([imgHeader, imgCookie], ['yes', 'session=abc']);
+    r = await native(['--allow-private-network', '--cookie', 'other=1', '--cookie-env', 'PDFKILN_TEST_COOKIE', `${base}/headers`, out], '', env);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(imgCookie, 'other=1; session=abc');
+    const cases: [string[], Record<string, string>, string][] = [
+      [['--cookie-env', 'PDFKILN_TEST_NONE'], {}, '--cookie-env: PDFKILN_TEST_NONE is not set'],
+      [['--header-env', 'PDFKILN_TEST_HEADER'], { PDFKILN_TEST_HEADER: '' }, '--header-env: PDFKILN_TEST_HEADER is empty'],
+      [['--cookie-env', 'PDFKILN_TEST_COOKIE'], { PDFKILN_TEST_COOKIE: 'secret' }, '--cookie-env: PDFKILN_TEST_COOKIE does not hold name=value'],
+      [['--header-env', 'PDFKILN_TEST_HEADER'], { PDFKILN_TEST_HEADER: 'secret' }, '--header-env: PDFKILN_TEST_HEADER does not hold "name: value"'],
+      // Every variable is read before any leaves the environment.
+      [['--header-env', 'PDFKILN_TEST_COOKIE', '--cookie-env', 'PDFKILN_TEST_COOKIE'], env, '--header-env: PDFKILN_TEST_COOKIE does not hold "name: value"'],
+      [['--cookie', 'session=1', '--cookie-env', 'PDFKILN_TEST_COOKIE'], env, 'cookie session given twice'],
+      [['--cookie-env', 'PDFKILN_TEST_COOKIE', '--cookie-env', 'PDFKILN_TEST_COOKIE'], env, 'cookie session given twice'],
+      [['--cookie', 'session=1', '--cookie', 'session=2'], {}, 'cookie session given twice'],
+      [['--header', 'X-Test: no', '--header-env', 'PDFKILN_TEST_HEADER'], env, 'header X-Test given twice'],
+      [['--header', 'X-Test: a', '--header', 'x-test: b'], {}, 'header x-test given twice'],
+    ];
+    for (const [args, vars, message] of cases) {
+      r = await native([...args, `${base}/ok`, out], '', vars);
+      assert.equal(r.code, 1, message);
+      assert.equal(r.stderr, `pdfkiln: ${message}\n`);
+    }
+  });
+
   test('--trust: from a page read from a file, --header and --cookie go to the sites trusted, reached at their private address, and to no other', async () => {
     const out = join(dir, 'native-trust.pdf');
     const page = file('native/trust.html', `<style>@font-face { font-family: T; src: url(${base}/font/t.woff) } @font-face { font-family: U; src: url(${other}/font/u.woff) }

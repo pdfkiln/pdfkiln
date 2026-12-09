@@ -6,6 +6,16 @@ A version that changes Chromium says so under Security: the two versions,
 and a link to Google's release notes. Up to 1.0.2, see each version's
 GitHub release.
 
+## 1.7.0
+
+Called as `pdfkiln`, what breaks:
+
+- A header or a cookie given twice by name, with `--header`, `--cookie` or their `-env` forms below, is an error: exit 1, no PDF. Up to 1.6.0, the server got both values or the last one, depending on the request.
+
+Called as `pdfkiln`, what is new:
+
+- **`--header-env <variable>` and `--cookie-env <variable>`**, repeatable: `--header` and `--cookie` with the value taken from an environment variable, kept off the command line, which `ps` shows every user of the machine on Linux and macOS. No message shows the value, and Chromium does not get the variable. For an application's session cookie: `pdfkiln --trust https://example.org --cookie-env SESSION_COOKIE page.html page.pdf`.
+
 ## 1.6.0
 
 Called as `pdfkiln`, what is new:

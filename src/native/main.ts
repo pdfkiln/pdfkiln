@@ -14,8 +14,10 @@
 //   a page as much wider, whose width its media queries see; the window
 //   the page loads in follows, the paper at that scale;
 // - --header and --cookie go with the requests to the input's host and to
-//   the sites of --trust, and to no other; --wait-for waits for an element
-//   before the delay;
+//   the sites of --trust, and to no other; --header-env and --cookie-env
+//   take them from environment variables, kept off the command line, which
+//   ps shows other users; a name given twice is an error; --wait-for waits
+//   for an element before the delay;
 // - --tagged keeps the structure tree; --outline adds bookmarks;
 // - the JavaScript delay of the compatible mode, cut short once nothing
 //   can change the page, 1000 ms at most by default;
@@ -163,7 +165,10 @@ Waiting for the page:
 Requests to the input's host and to those of --trust, and no other
 (repeatable):
   --header "<name>: <value>"  Send this HTTP header
+  --header-env <variable>     The same, from this environment variable: kept
+                              off the command line, which ps shows other users
   --cookie <name>=<value>     Send this cookie
+  --cookie-env <variable>     The same, from this environment variable
   --trust <url>               Trust this site: --header and --cookie go to
                               it too (the only site of a page read from a
                               file), and pages may reach it at a private
@@ -349,7 +354,9 @@ export async function nativeMain(args: string[]): Promise<number> {
         'javascript-delay': { type: 'string' },
         'wait-for': { type: 'string' },
         header: { type: 'string', multiple: true },
+        'header-env': { type: 'string', multiple: true },
         cookie: { type: 'string', multiple: true },
+        'cookie-env': { type: 'string', multiple: true },
         trust: { type: 'string', multiple: true },
         allow: { type: 'string', multiple: true },
         'enable-local-file-access': { type: 'boolean' },
@@ -522,20 +529,53 @@ export async function nativeMain(args: string[]): Promise<number> {
       return 1;
     }
   }
+  // --header-env and --cookie-env: values kept off the command line, which ps
+  // shows other users, in environment variables, which it does not. The
+  // variables leave the environment once all are read, so that Chromium does
+  // not get them, and no message shows their values.
+  const envNames = [...(v['header-env'] ?? []), ...(v['cookie-env'] ?? [])];
+  const envValues = new Map(envNames.map((name) => [name, process.env[name]]));
+  for (const name of envNames) delete process.env[name];
+  // A value given, with the message for when it is not of the form asked:
+  // an option's value is shown in it, a variable's never.
+  type Given = [value: string, bad: (form: string) => string];
+  const fromEnv = (flag: string, names: string[] = []): Given[] | undefined => {
+    for (const name of names) {
+      const value = envValues.get(name);
+      if (!value) {
+        stderr(`pdfkiln: ${flag}: ${name} is ${value === undefined ? 'not set' : 'empty'}\n`);
+        return undefined;
+      }
+    }
+    return names.map((name): Given => [envValues.get(name)!, (form) => `${flag}: ${name} does not hold ${form}`]);
+  };
+  const headersFromEnv = fromEnv('--header-env', v['header-env']);
+  const cookiesFromEnv = fromEnv('--cookie-env', v['cookie-env']);
+  if (!headersFromEnv || !cookiesFromEnv) return 1;
+  // A name given twice, by either option or both, is an error, so that a
+  // server never chooses between two values.
   const headers: [string, string][] = [];
-  for (const h of v.header ?? []) {
+  for (const [h, bad] of [...(v.header ?? []).map((h): Given => [h, (form) => `--header takes ${form}, not ${h}`]), ...headersFromEnv]) {
     const m = /^([!#$%&'*+.^`|~\w-]+):[ \t]*([^\r\n]*)$/.exec(h);
     if (!m) {
-      stderr(`pdfkiln: --header takes "name: value", not ${h}\n`);
+      stderr(`pdfkiln: ${bad('"name: value"')}\n`);
+      return 1;
+    }
+    if (headers.some(([name]) => name.toLowerCase() === m[1]!.toLowerCase())) {
+      stderr(`pdfkiln: header ${m[1]} given twice\n`);
       return 1;
     }
     headers.push([m[1]!, m[2]!.trimEnd()]);
   }
   const cookies: [string, string][] = [];
-  for (const c of v.cookie ?? []) {
+  for (const [c, bad] of [...(v.cookie ?? []).map((c): Given => [c, (form) => `--cookie takes ${form}, not ${c}`]), ...cookiesFromEnv]) {
     const m = /^([^=;\s]+)=([^;\r\n]*)$/.exec(c);
     if (!m) {
-      stderr(`pdfkiln: --cookie takes name=value, not ${c}\n`);
+      stderr(`pdfkiln: ${bad('name=value')}\n`);
+      return 1;
+    }
+    if (cookies.some(([name]) => name === m[1])) {
+      stderr(`pdfkiln: cookie ${m[1]} given twice\n`);
       return 1;
     }
     cookies.push([m[1]!, m[2]!]);
