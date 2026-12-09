@@ -8,7 +8,7 @@ import { lookup } from 'node:dns/promises';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { request as httpsRequest, type RequestOptions } from 'node:https';
 import { connect, isIP, type AddressInfo, type Socket } from 'node:net';
-import { connect as tlsConnect, type TLSSocket } from 'node:tls';
+import { connect as tlsConnect, type ConnectionOptions, type TLSSocket } from 'node:tls';
 
 function v4(ip: string): number[] {
   return ip.split('.').map(Number);
@@ -304,6 +304,20 @@ function values(r: IncomingMessage, name: string): string[] {
   return found;
 }
 
+// TLS over a tunnel, for the one request it carries. Node.js 24.24.0 fails
+// a request with "socket hang up" when its socket holds unread data as the
+// request starts, a check meant for the sockets an agent reuses: on TLS
+// started over a tunnel, the server's handshake, often there by then,
+// counts as such: through a proxy with a client certificate, about one
+// conversion in four failed on Linux. The check is turned off for this new
+// socket, as it was up to Node.js 24.23.0.
+function tunnelTls(socket: Socket, host: string, options: ConnectionOptions): TLSSocket {
+  const s = tlsConnect({ socket, host, ...options });
+  const handle = (s as unknown as { _handle?: { hasPendingRead?: () => boolean } })._handle;
+  if (handle) handle.hasPendingRead = () => false;
+  return s;
+}
+
 // A tunnel to host:port through an http proxy (CONNECT), its challenge
 // answered once with the proxy's user and password.
 async function tunnel(proxy: Upstream, host: string, port: number): Promise<Socket> {
@@ -443,7 +457,7 @@ export async function relayRequest(url: string, opts: RelayOptions, hops = 0, an
   } else if (via) {
     // A tunnel, with TLS to the host for https.
     const socket = via.type === 'http' ? await tunnel(via, host, port) : await socks5(via, host, port);
-    r = await send({ host, port, createConnection: () => (https ? tlsConnect({ socket, host, ...tls }) : socket) });
+    r = await send({ host, port, createConnection: () => (https ? tunnelTls(socket, host, tls) : socket) });
   } else {
     const addrs = await checkedAddresses(host, opts.block && !opts.allows?.(host, port));
     for (const [i, addr] of addrs.entries()) {
