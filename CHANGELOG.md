@@ -20,6 +20,7 @@ Security:
 Bugs fixed:
 
 - **A site whose first address does not answer**, as a host with an IPv6 address on a machine without IPv6, did not load called as `pdfkiln`, or called as `wkhtmltopdf` with `--kiln-block-private-network`: its next address is now tried, as a browser does.
+- **The npm package under Node.js 22.24.0, 24.24.0 or 26.15.0** failed now and then with `--ssl-crt-path` and `--proxy` on a page over https (RemoteHostClosedError): these versions drop a request whose connection already holds data, as TLS through a proxy often does, and PDFKiln now skips that check there.
 
 ## 1.5.1
 
