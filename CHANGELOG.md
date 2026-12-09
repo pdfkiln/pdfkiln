@@ -14,7 +14,7 @@ Called as `pdfkiln`, what is new:
 
 Security:
 
-- Chromium 158.0.8127.88 → 159.0.8154.59.
+- Chromium 158.0.8127.88 → 159.0.8154.59 ([release notes](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01009249016.html)).
 
 Bugs fixed:
 
