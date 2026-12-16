@@ -16,6 +16,10 @@ Called as `pdfkiln`, what is new:
 
 - **`--header-env <variable>` and `--cookie-env <variable>`**, repeatable: `--header` and `--cookie` with the value taken from an environment variable, kept off the command line, which `ps` shows every user of the machine on Linux and macOS. No message shows the value, and Chromium does not get the variable. For an application's session cookie: `pdfkiln --trust https://example.org --cookie-env SESSION_COOKIE page.html page.pdf`.
 
+Security:
+
+- Chromium 159.0.8154.59 → 159.0.8154.107 ([release notes](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_0515809033.html)).
+
 ## 1.6.0
 
 Called as `pdfkiln`, what is new:
