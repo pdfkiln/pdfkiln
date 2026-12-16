@@ -69,8 +69,14 @@ clone jarrekk/imgkit imgkit V1.2.3
   && python -m pytest -q -k "not xvfb and not cmd_not_found and not no_where_which" imgkit_py312_test.py > ../../imgkit.log 2>&1)
 report "imgkit 1.2.3 (own suite)" $? imgkit.log
 
+# Composer 2.9 and later refuse packages with security advisories, and every
+# tecnickcom/tcpdf 6.x has some since December 2026: CakePdf's dev
+# requirements no longer resolve. Its TCPDF engine is not tested here, so
+# blocking is off for this install only (both variables: 2.9 knows the
+# first, 2.10 the second).
 clone FriendsOfCake/CakePdf cakepdf 5.3.0
-(cd cakepdf && composer install -q --no-interaction --no-progress && vendor/bin/phpunit --filter WkHtmlToPdf > ../cakepdf.log 2>&1)
+(cd cakepdf && COMPOSER_NO_SECURITY_BLOCKING=1 COMPOSER_NO_BLOCKING=1 composer install -q --no-interaction --no-progress > ../cakepdf.log 2>&1 \
+  && vendor/bin/phpunit --filter WkHtmlToPdf >> ../cakepdf.log 2>&1)
 report "CakePdf 5.3.0 (own suite, WkHtmlToPdf engine)" $? cakepdf.log
 php "$here/cakepdf-smoke.php" cakepdf/vendor/autoload.php /usr/local/bin/wkhtmltopdf > cakepdf-smoke.log 2>&1
 report "CakePdf 5.3.0 (cakepdf-smoke.php)" $? cakepdf-smoke.log
