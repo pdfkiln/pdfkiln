@@ -170,6 +170,16 @@ describe('XML documents', () => {
     assert.equal(cleanXml('<svg><g></svg>', off), null);
     assert.equal(cleanXml('<!DOCTYPE svg [<!ENTITY x "image-set">]><svg xmlns="http://www.w3.org/2000/svg"/>', off), null);
   });
+
+  test('cleaned past the errors that leave what comes before them on the page', () => {
+    const image = '<image href="http://x/a.png"/>';
+    const svg = (inside: string, after = '') => `<svg xmlns="http://www.w3.org/2000/svg">${inside}</svg>${after}`;
+    assert.equal(cleanXml(svg(`${image}<rect x="1" x="2"/>`), off), svg('<image/><rect x="1"/>'));
+    assert.equal(cleanXml(svg(image, '<svg/>'), off), svg('<image/>', '<svg/>'));
+    assert.equal(cleanXml(svg(`${image}<??>`), off), svg('<image/>'));
+    assert.equal(cleanXml(`\n<?xml version="1.0"?>${svg(image)}`, off), `<?xml version="1.0"?>${svg('<image/>')}`);
+    assert.equal(cleanXml(`<?xml encoding="UTF-8"?>${svg(image)}`, off), `<?xml encoding="UTF-8"?>${svg('<image/>')}`);
+  });
 });
 
 describe('encodings', () => {

@@ -649,19 +649,25 @@ export function cleanHtml(html: string, ctx: Context): string {
 
 // --- XML (SVG and XHTML documents) ---
 
+// Errors sax reports since 2.0.0 and reads on from. Chromium shows such a
+// document up to the error, and loads what comes before it: left as it is,
+// it would load what is cleaned here.
+const READ_ON = /^(?:Duplicate attribute|More than one root tag|Processing instruction without a name|XML declaration not at the start|Invalid XML declaration|Empty document)/;
+
 // An XML document cleaned as HTML is, written again from its parse; null
 // when it cannot be read here: not well-formed, or with a DTD of its own,
 // whose entities only the browser would expand.
 export function cleanXml(xml: string, ctx: Context): string | null {
   const parser = sax.parser(true, { xmlns: true });
   // XHTML's named characters, which Chromium knows from the doctype.
-  (parser as unknown as { ENTITIES: Record<string, string> }).ENTITIES = { ...(sax as unknown as { ENTITIES: Record<string, string> }).ENTITIES };
+  parser.ENTITIES = { ...sax.ENTITIES };
   const out: string[] = [];
   const open: { selfClosing: boolean; style: boolean }[] = [];
   let style: string | null = null;
   let changed = false;
   parser.onerror = (e) => {
-    throw e;
+    if (!READ_ON.test(e.message)) throw e;
+    parser.resume();
   };
   parser.ondoctype = (d) => {
     if (d.includes('[')) throw new Error('a DTD of its own');
@@ -672,8 +678,7 @@ export function cleanXml(xml: string, ctx: Context): string | null {
     else out.push(`<?${name}${body ? ` ${body}` : ''}?>`);
   };
   parser.oncomment = (c) => out.push(`<!--${c}-->`);
-  parser.onopentag = (t) => {
-    const tag = t as sax.QualifiedTag;
+  parser.onopentag = (tag) => {
     const attrs: Attr[] = Object.values(tag.attributes).map((a) => ({ name: a.local || a.name, value: a.value, namespace: a.uri || undefined, qname: a.name }));
     const kept = cleanAttributes(tag.uri, tag.local, attrs, ctx);
     if (kept) changed = true;
