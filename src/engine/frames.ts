@@ -23,7 +23,7 @@
 // the two) may come out otherwise.
 import type { ElementHandle, Frame } from 'puppeteer-core';
 import { FileAccess, filePath } from './files.js';
-import { emulate, openPage, type LoadedPage, type LoadSpec, type Reporter } from './loader.js';
+import { depthOf, emulate, openPage, type LoadedPage, type LoadSpec, type Reporter } from './loader.js';
 
 // The frame's borders and padding, in CSS pixels: its content sits inside.
 export interface Inset { top: number; right: number; bottom: number; left: number }
@@ -35,6 +35,7 @@ export interface FrameMark {
   url: string;
   referer?: string;
   inset: Inset;
+  depth: number; // depthOf
 }
 
 const MARK = 'https://pdfkiln.invalid/frame/';
@@ -225,7 +226,7 @@ export async function markFrames(lp: LoadedPage): Promise<FrameMark[]> {
       if (deferred && !(/^https?:/i.test(box.url) && await el.evaluate((e) => (e as HTMLIFrameElement).loading === 'lazy'))) continue;
       const href = `${MARK}${marks.length}`;
       const place = 'top: anchor(top) !important; left: anchor(left) !important; width: anchor-size(width) !important; height: anchor-size(height) !important;';
-      if (await el.evaluate(layOver, 'a', marks.length, place, href, [0, 0, 0, 0])) marks.push({ href, url: box.url, referer: box.referer, inset: box.inset });
+      if (await el.evaluate(layOver, 'a', marks.length, place, href, [0, 0, 0, 0])) marks.push({ href, url: box.url, referer: box.referer, inset: box.inset, depth: depthOf(f) });
     } catch {
       // Left as Chromium leaves it.
     }
@@ -252,14 +253,14 @@ export function printer(): (key: string, job: () => Promise<Uint8Array | null>) 
 }
 
 // A frame printed apart, on a page of its content's size in CSS pixels, as
-// the page that holds it prints: its emulations, print media. Null when it
-// does not load.
-export async function printApart(lp: LoadedPage, mark: FrameMark, width: number, height: number, background: boolean, out: Reporter): Promise<Uint8Array | null> {
+// the page that holds it prints: its emulations, print media. depth: that
+// of emulate for the page that holds it. Null when it does not load.
+export async function printApart(lp: LoadedPage, mark: FrameMark, width: number, height: number, background: boolean, out: Reporter, depth = 0): Promise<Uint8Array | null> {
   if (!mayLoad(lp.spec, mark.url, Boolean(out.failed))) return null;
   const apart = await openApart(lp, mark.url, mark.referer, { width, height }, out);
   try {
     if (!apart.ok) return null;
-    await emulate(apart);
+    await emulate(apart, depth - mark.depth);
     await apart.cdp.send('Emulation.setEmulatedMedia', { media: 'print' });
     return await apart.page.pdf({
       width: `${width}px`,

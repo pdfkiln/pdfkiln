@@ -249,8 +249,9 @@ function rewriteOnce(css: string, e: Emulation): string {
 }
 
 // Runs in each frame, serialized by Puppeteer: it must stay
-// self-contained.
-export function emulateInPage(e: Emulation): void {
+// self-contained. printed: the page to print, or a header page, not a frame
+// one of them holds, which WebKit 534 does not cut into pages.
+export function emulateInPage(e: Emulation, printed: boolean): void {
   const rewrite = (text: string, w: number, h: number) => text.replace(
     /\(\s*(min-|max-)?(width|height)\s*:\s*(-?[0-9.]+)\s*(px|em|rem)?\s*\)/gi,
     (_m: string, prefix: string | undefined, feature: string, value: string, unit: string | undefined) => {
@@ -401,14 +402,14 @@ export function emulateInPage(e: Emulation): void {
     ? Array.from(root.children).find((el) => el === doc.body
       || (el.getBoundingClientRect().height > 0 && !/^(absolute|fixed)$/.test(getComputedStyle(el).position)))
     : undefined;
-  if (e.truncateTopMargin && first) {
+  if (e.truncateTopMargin && first && printed) {
     // When its top margin collapses with those of its first descendants,
     // it starts that far below the root: pull it up.
     const style = getComputedStyle(root);
     const gap = topOf(first) - topOf(root) - parseFloat(style.borderTopWidth) - parseFloat(style.paddingTop);
     if (gap > 0) root.style.setProperty('margin-top', `${-gap}px`, 'important');
   }
-  if (e.pageTopMargins && doc.body) {
+  if (e.pageTopMargins && doc.body && printed) {
     // Down from the body, now at the top of the page: the first in-flow
     // block of a box whose content starts there loses its top margin, and
     // so on inside it; so do the first blocks of the floats, positioned

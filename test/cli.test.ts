@@ -75,6 +75,8 @@ function firstPage(file: string): { blocks: [number, number, number, number, str
 }
 // A page given as a file, which holds a frame of another origin.
 const framePage = (name: string) => file(name, `<p>Before</p><iframe src="${other}/frame/red" width="400" height="200" style="border: 3px solid #000"></iframe><p>After</p>`);
+// A page that holds a frame, below a line of text.
+const holder = (frame: string) => `<!DOCTYPE html><title>t</title><p>before</p><iframe src="${frame}" width="500" height="220"></iframe>`;
 // The frame's text on the first page, between the page's own, inside the
 // frame's border; and the frame's link.
 function assertFramePrinted(pdf: string): void {
@@ -357,6 +359,8 @@ before(async () => {
       return html('<style>body { margin: 0; background: #c00 } p { margin: 0; font: 30px sans-serif; color: #fff }</style><p>FRAME TEXT</p><a href="https://example.com/in-frame" style="color: #fff">in frame</a>');
     }
     if (path === '/frame/empty') return html('<html><body></body></html>');
+    if (path === '/frame/margin') return html('<!DOCTYPE html><title>t</title><p style="margin-top: 100px">inside</p>');
+    if (path === '/frame/holder') return html(holder('/frame/margin'));
     // A header page of the web.
     if (path === '/web-header') return html('<!DOCTYPE html><p style="font: 12px sans-serif; margin: 0">WEB HEADER</p>');
     // An image of the input's host that goes to another site; a page that
@@ -1642,6 +1646,25 @@ print(json.dumps(out))`;
     assert.equal(read?.trim(), 'read');
     assert.deepEqual(more, []);
     assert.deepEqual(pagesText(out[1]!).map((p) => p.trim().split(/\s+/)), [['placed', 'read']]);
+  });
+
+  test('a page in a frame keeps its top margin, as in wkhtmltopdf; header and footer pages lose theirs', async (t) => {
+    if (!hasPyMuPDF) return t.skip('PyMuPDF missing');
+    const out = join(dir, 'frame-margin.pdf');
+    // The frame printed with the page, then loaded apart: of another origin
+    // than a page given as a file.
+    for (const page of [`${base}/frame/holder`, file('frame-margin/page.html', holder(`${other}/frame/margin`))]) {
+      assert.equal((await run(['-q', page, out])).code, 0);
+      const { blocks } = firstPage(out);
+      const top = (s: string) => blocks.find((b) => b[4].includes(s))?.[1] ?? NaN;
+      // wkhtmltopdf 0.12.6 (Windows 11): 83 pt from one text to the other.
+      const gap = top('inside') - top('before');
+      assert.ok(gap > 75 && gap < 90, `${page}: ${gap} pt`);
+    }
+    // Their height is measured without it: kept, it would push the text out.
+    const header = file('frame-margin/header.html', '<!DOCTYPE html><title>t</title><p style="margin-top: 100px">head</p>');
+    assert.equal((await run(['-q', '-T', '40', '-B', '40', '--header-html', header, '--footer-html', `${other}/frame/margin`, `${base}/frame/empty`, out])).code, 0);
+    assert.deepEqual(pagesText(out).map((p) => p.trim().split(/\s+/)), [['head', 'inside']]);
   });
 
   test('bench switches: whole-pixel line heights, margins at the top of the page', async (t) => {

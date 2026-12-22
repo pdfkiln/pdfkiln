@@ -213,6 +213,12 @@ export function documentFrames(page: Page): Frame[] {
   return page.frames().filter((f) => f.url() !== '');
 }
 
+// 0: the page itself.
+export function depthOf(f: Frame): number {
+  const parent = f.parentFrame();
+  return parent ? depthOf(parent) + 1 : 0;
+}
+
 // The blank tab Chromium opens at start serves the first page of a
 // conversion: opening one costs 60 to 85 ms. Claimed before any wait, as the
 // compatible mode opens its pages at once.
@@ -946,11 +952,13 @@ async function settle(page: Page, inflight: Set<string>, ms: number): Promise<vo
   }
 }
 
-// The emulations, in every frame, just before printing.
-export async function emulate(lp: LoadedPage): Promise<void> {
+// The emulations, in every frame, just before printing. depth: how far down
+// its frames the pages to print are: 0, the page itself; 1, the header pages
+// it holds; below 0, none, it is a frame loaded apart.
+export async function emulate(lp: LoadedPage, depth = 0): Promise<void> {
   const e = lp.spec.emulation;
   if (!e) return;
-  await Promise.all(documentFrames(lp.page).map((f) => f.evaluate(emulateInPage, e).catch(() => {})));
+  await Promise.all(documentFrames(lp.page).map((f) => f.evaluate(emulateInPage, e, depthOf(f) === depth).catch(() => {})));
 }
 
 interface FetchPaused {

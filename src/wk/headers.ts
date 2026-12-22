@@ -365,7 +365,7 @@ export async function renderHtml(context: BrowserContext, urls: string[], b: Box
       if (src) out.warning(`Failed loading page ${src} (${handling === 'skip' ? 'skipped' : 'ignored'})`);
     }
   }
-  await emulate(lp);
+  await emulate(lp, 1);
   const marks = await markFrames(lp);
   let pdf = await lp.page.pdf({
     width: `${b.width}mm`, height: `${Math.max(height, 0.1)}mm`, margin: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -377,7 +377,7 @@ export async function renderHtml(context: BrowserContext, urls: string[], b: Box
     const print = printer();
     // This page told already what did not load in its frames.
     const quiet: Reporter = { warning() {}, error() {} };
-    await placeFrames(doc, marks, (b.scale * 72) / 96, (m, fw, fh) => print(`${m.url} ${Math.round(fw)} ${Math.round(fh)}`, () => printApart(lp, m, fw, fh, true, quiet)));
+    await placeFrames(doc, marks, (b.scale * 72) / 96, (m, fw, fh) => print(`${m.url} ${Math.round(fw)} ${Math.round(fh)}`, () => printApart(lp, m, fw, fh, true, quiet, 1)));
     pdf = await doc.save(WRITE);
   }
   await lp.page.close();
