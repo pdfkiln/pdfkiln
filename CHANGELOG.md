@@ -19,6 +19,7 @@ Security, called as `wkhtmltopdf`:
 Called as `wkhtmltopdf`, now as in wkhtmltopdf 0.12.6:
 
 - **The named characters of HTML** (`&nbsp;`, `&eacute;`) show in an SVG document, and in an XHTML one without an XHTML doctype. Up to 1.7.0, Chromium stopped reading such a document at the first one.
+- **The error of an XHTML page that is not well-formed** shows at the top of the page, above what was read of it. Up to 1.7.0, it was cut off, and so was what a script places above the `<body>`.
 
 ## 1.7.0
 

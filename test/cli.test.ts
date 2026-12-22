@@ -1626,6 +1626,24 @@ print(json.dumps(out))`;
     assert.equal((await PDFDocument.load(readFileSync(out))).getPageCount(), 2);
   });
 
+  test('what stands above the body is printed: the error of an XHTML page that is not well-formed, an element a script places there', async (t) => {
+    if (!hasPyMuPDF) return t.skip('PyMuPDF missing');
+    // wkhtmltopdf 0.12.6 (Windows 11): the error on page 1, the paragraph on
+    // page 2, its break kept; the text the script placed above the page's.
+    const xhtml = file('above/page.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head>'
+      + '<body><p style="page-break-before: always">read</p><p>');
+    const html = file('above/page.html', '<!DOCTYPE html><title>t</title><script>addEventListener("DOMContentLoaded", function () {'
+      + 'var d = document.createElement("div"); d.textContent = "placed"; document.documentElement.insertBefore(d, document.body); })</script><p>read</p>');
+    const out = [join(dir, 'above-xhtml.pdf'), join(dir, 'above-html.pdf')];
+    assert.equal((await run(['-q', xhtml, out[0]!])).code, 0);
+    assert.equal((await run(['-q', html, out[1]!])).code, 0);
+    const [error, read, ...more] = pagesText(out[0]!);
+    assert.match(error ?? '', /^This page contains the following errors:/);
+    assert.equal(read?.trim(), 'read');
+    assert.deepEqual(more, []);
+    assert.deepEqual(pagesText(out[1]!).map((p) => p.trim().split(/\s+/)), [['placed', 'read']]);
+  });
+
   test('bench switches: whole-pixel line heights, margins at the top of the page', async (t) => {
     // Off by default; PDFKILN_EMULATION turns them on for the bench.
     const page = file('whole/page.html', '<style>body{margin:0;font:12px sans-serif}p{margin:0;line-height:1.8}</style>'

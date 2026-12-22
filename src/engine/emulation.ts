@@ -392,13 +392,20 @@ export function emulateInPage(e: Emulation): void {
       });
     });
   }
-  if (e.truncateTopMargin && doc.body) {
-    // When the body's top margin collapses with those of its first
-    // descendants, the body starts that far below the root: pull it up.
-    const root = doc.documentElement;
+  // What the page shows first: its body, or what stands before it, as the
+  // error of an XHTML page that is not well-formed, which Chromium puts
+  // there, or an element placed there by a script.
+  const root = doc.documentElement;
+  const topOf = (el: Element) => el.getBoundingClientRect().top;
+  const first = root instanceof HTMLElement
+    ? Array.from(root.children).find((el) => el === doc.body
+      || (el.getBoundingClientRect().height > 0 && !/^(absolute|fixed)$/.test(getComputedStyle(el).position)))
+    : undefined;
+  if (e.truncateTopMargin && first) {
+    // When its top margin collapses with those of its first descendants,
+    // it starts that far below the root: pull it up.
     const style = getComputedStyle(root);
-    const rootTop = root.getBoundingClientRect().top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
-    const gap = doc.body.getBoundingClientRect().top - rootTop;
+    const gap = topOf(first) - topOf(root) - parseFloat(style.borderTopWidth) - parseFloat(style.paddingTop);
     if (gap > 0) root.style.setProperty('margin-top', `${-gap}px`, 'important');
   }
   if (e.pageTopMargins && doc.body) {
@@ -533,14 +540,15 @@ export function emulateInPage(e: Emulation): void {
     }
     for (const [el, h] of stretch) el.style.setProperty('min-height', `${h}px`, 'important');
   }
-  if (e.pageTopBreaks && doc.body && window === window.top) {
-    // The top of the current page: the body's content, then the margin
-    // box of the last element that broke before, or just after the last
-    // that broke after. Between two forced breaks nothing moves as pages
-    // are cut, so positions as laid out hold. All read before any is set.
+  if (e.pageTopBreaks && doc.body && first && window === window.top) {
+    // The top of the current page: the body's content, or what stands
+    // before it, then the margin box of the last element that broke before,
+    // or just after the last that broke after. Between two forced breaks
+    // nothing moves as pages are cut, so positions as laid out hold. All
+    // read before any is set.
     const forced = (v: string) => /^(page|left|right|recto|verso|always)$/.test(v);
     const bs = getComputedStyle(doc.body);
-    let top = doc.body.getBoundingClientRect().top + scrollY + parseFloat(bs.borderTopWidth) + parseFloat(bs.paddingTop);
+    let top = topOf(first) + scrollY + (first === doc.body ? parseFloat(bs.borderTopWidth) + parseFloat(bs.paddingTop) : 0);
     const unforce: HTMLElement[] = [];
     for (const el of Array.from(doc.body.querySelectorAll('*'))) {
       if (!(el instanceof HTMLElement) || !el.getClientRects().length) continue;
