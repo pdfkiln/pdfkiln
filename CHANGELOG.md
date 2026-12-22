@@ -6,6 +6,20 @@ A version that changes Chromium says so under Security: the two versions,
 and a link to Google's release notes. Up to 1.0.2, see each version's
 GitHub release.
 
+## 1.8.0
+
+Called as `pdfkiln`, what breaks:
+
+- `--factur-x` refuses an invoice whose XML has a blank line before its declaration, an attribute given twice or a second root element, which no XML reader accepts: exit 1, no PDF. Up to 1.7.0, it was attached as it was.
+
+Security, called as `wkhtmltopdf`:
+
+- **An SVG or XHTML document that is not well-formed**, as one with a closing tag missing, no longer loads the addresses wkhtmltopdf never read, such as an SVG `href` without `xlink:` or a `srcset`. Up to 1.7.0, it was left as it was: Chromium, which shows such a document up to its error, fetched them. The `data:` style sheet of an `<?xml-stylesheet?>` is cleaned too.
+
+Called as `wkhtmltopdf`, now as in wkhtmltopdf 0.12.6:
+
+- **The named characters of HTML** (`&nbsp;`, `&eacute;`) show in an SVG document, and in an XHTML one without an XHTML doctype. Up to 1.7.0, Chromium stopped reading such a document at the first one.
+
 ## 1.7.0
 
 Called as `pdfkiln`, what breaks:

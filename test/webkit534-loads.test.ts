@@ -144,7 +144,7 @@ describe('HTML', () => {
     const frame = cleanHtml('<iframe src="data:text/html,%3Cimg%20srcset%3D%22http://x%201x%22%3E"></iframe>', off);
     assert.equal(dataText(attrOf(frame, 'src')), '<img>');
     const object = cleanHtml(`<object type="image/svg+xml" data="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cimage href='http://x/a.png'/%3E%3C/svg%3E"></object>`, off);
-    assert.equal(dataText(attrOf(object, 'data')), '<svg xmlns="http://www.w3.org/2000/svg"><image/></svg>');
+    assert.equal(dataText(attrOf(object, 'data')), "<svg xmlns='http://www.w3.org/2000/svg'><image/></svg>");
     const sheet = cleanHtml('<link rel="stylesheet" href="data:text/css,p{background:image-set(%22http://x%22 1x)}">', off);
     assert.equal(dataText(attrOf(sheet, 'href')), 'p{}');
     const refresh = cleanHtml(`<meta http-equiv="refresh" content="0; url='data:text/html,%3Cimg srcset=http://x%3E'">`, off);
@@ -159,26 +159,58 @@ describe('HTML', () => {
 });
 
 describe('XML documents', () => {
+  const SVG = 'xmlns="http://www.w3.org/2000/svg"';
+  // $ stands for an image wkhtmltopdf did not load: gone, the rest as it was.
+  const cleaned = (doc: string) =>
+    assert.equal(cleanXml(doc.replaceAll('$', '<image href="http://x/a.png"/>'), off), doc.replaceAll('$', '<image/>'));
+
   test('SVG 2 href and style elements; xlink:href stays', () => {
     const svg = '<?xml version="1.0" encoding="ISO-8859-1"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><style><![CDATA[p{background:image-set("http://x" 1x)}]]></style><image href="http://x/a.png"/><image xlink:href="http://x/b.png"/></svg>';
-    assert.equal(cleanXml(svg, off), '<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><style>p{}</style><image/><image xlink:href="http://x/b.png"/></svg>');
+    assert.equal(cleanXml(svg, off), '<?xml version="1.0" encoding="ISO-8859-1"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><style>p{}</style><image/><image xlink:href="http://x/b.png"/></svg>');
   });
 
-  test('unchanged, it comes back as it was; not well-formed or with a DTD of its own, it cannot be read', () => {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(#g)"/></svg>';
-    assert.equal(cleanXml(svg, off), svg);
-    assert.equal(cleanXml('<svg><g></svg>', off), null);
+  test('unchanged, it comes back as it was; with a DTD of its own, it cannot be read', () => {
+    cleaned('<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(#g)"/></svg>');
     assert.equal(cleanXml('<!DOCTYPE svg [<!ENTITY x "image-set">]><svg xmlns="http://www.w3.org/2000/svg"/>', off), null);
   });
 
-  test('cleaned past the errors that leave what comes before them on the page', () => {
-    const image = '<image href="http://x/a.png"/>';
-    const svg = (inside: string, after = '') => `<svg xmlns="http://www.w3.org/2000/svg">${inside}</svg>${after}`;
-    assert.equal(cleanXml(svg(`${image}<rect x="1" x="2"/>`), off), svg('<image/><rect x="1"/>'));
-    assert.equal(cleanXml(svg(image, '<svg/>'), off), svg('<image/>', '<svg/>'));
-    assert.equal(cleanXml(svg(`${image}<??>`), off), svg('<image/>'));
-    assert.equal(cleanXml(`\n<?xml version="1.0"?>${svg(image)}`, off), `<?xml version="1.0"?>${svg('<image/>')}`);
-    assert.equal(cleanXml(`<?xml encoding="UTF-8"?>${svg(image)}`, off), `<?xml encoding="UTF-8"?>${svg('<image/>')}`);
+  test('not well-formed, it is cleaned up to where Chromium stops, its errors as they were', () => {
+    cleaned(`<svg ${SVG}>$<g>`); // never closed
+    cleaned(`<svg ${SVG}>$<g></svg>`);
+    cleaned(`<svg ${SVG}>$<rect x="1" x="2"/></svg>`);
+    cleaned(`<svg ${SVG}>$<rect x=1/></svg>`);
+    cleaned(`<svg ${SVG}>$<text>a & b < c</text></svg>`);
+    cleaned(`<svg ${SVG}>$<!-- `);
+    cleaned(`<svg ${SVG}>$<??></svg>`);
+    cleaned(`<svg ${SVG}>$</svg><svg/>`);
+    cleaned(`\n<?xml version="1.0"?><svg ${SVG}>$</svg>`);
+    // Cut in a tag, after a space: Chromium makes the element.
+    assert.equal(cleanXml(`<svg ${SVG}><image href="http://x/a.png" `, off), `<svg ${SVG}><image `);
+  });
+
+  test('past the errors that do not stop Chromium: a namespace, an entity it does not know', () => {
+    cleaned(`<svg ${SVG}><foo:bar/>$<g foo:x="1"/>$<a:b:c/>$</svg>`);
+    cleaned(`<svg ${SVG}><g xmlns:xml="x:y" xmlns:foo="" xmlns="http://www.w3.org/2000/xmlns/">$</g></svg>`);
+    cleaned(`<g xmlns="x:y"><svg xmlns="http://www.w3.org/XML/1998/namespace" ${SVG}>$</svg><image href="x"/></g>`);
+    cleaned(`<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:image/><image href="x"/></s:svg>`);
+    assert.equal(cleanXml(`<svg ${SVG}><style>p{background:image&foo;-set("http://x" 1x)}</style></svg>`, off), `<svg ${SVG}><style>p{}</style></svg>`);
+  });
+
+  test('the named characters of HTML, as numbers', () => {
+    assert.equal(cleanXml(`<svg ${SVG}><text x="&nbsp;">caf&eacute; &amp; &foo; <![CDATA[&nbsp;]]></text></svg>`, off), `<svg ${SVG}><text x="&#160;">caf&#233; &amp; &foo; <![CDATA[&nbsp;]]></text></svg>`);
+  });
+
+  test('a style element whose text is in pieces', () => {
+    const style = (text: string) => `<svg ${SVG}><style>${text}</style></svg>`;
+    assert.equal(cleanXml(style('p{background:ima<!-- a -->ge-set("http://x" 1x)}<![CDATA[a>b{color:red}]]>'), off), style('p{}a&gt;b{color:red}<!-- a -->'));
+    cleaned(style('p{color:red}<!-- a --><![CDATA[a>b{color:red}]]>'));
+  });
+
+  test('a data: style sheet of an instruction', () => {
+    const doc = cleanXml(`<?xml-stylesheet type="text/css" href="data:text/css,p{background:image-set('http://x' 1x)}"?><svg ${SVG}/>`, off)!;
+    assert.equal(dataText(attrOf(doc, 'href')), 'p{}');
+    assert.ok(doc.endsWith(`"?><svg ${SVG}/>`), doc);
+    cleaned('<?xml-stylesheet href="http://x/a.css"?><svg xmlns="http://www.w3.org/2000/svg"/>');
   });
 });
 
@@ -232,6 +264,10 @@ describe('encodings', () => {
     const d = cleanDocument(latin, 'text/html', false)!;
     assert.equal(d.contentType, 'text/html; charset=windows-1252');
     assert.equal(d.body.toString('latin1'), '<meta charset="windows-1252"><p>\xe9</p><img>');
+    const svg = (image: string) => `<?xml version="1.0" encoding="ISO-8859-1"?><svg xmlns="http://www.w3.org/2000/svg"><text>\xe9</text>${image}</svg>`;
+    const x = cleanDocument(Buffer.from(svg('<image href="http://x"/>'), 'latin1'), 'image/svg+xml', false)!;
+    assert.equal(x.contentType, 'image/svg+xml; charset=windows-1252');
+    assert.equal(x.body.toString('latin1'), svg('<image/>'));
   });
 
   test('a page that declares none: UTF-8 when it is, else windows-1252, as wkhtmltopdf reads it', () => {

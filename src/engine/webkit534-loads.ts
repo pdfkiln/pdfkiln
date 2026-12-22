@@ -28,12 +28,13 @@
 // (serveFile pins it), else a Shift_JIS or ISO-2022-JP page could hide an
 // image-set( from this reading. Scripts run after: what they add is
 // theirs, and an application that cleans HTML runs it without JavaScript.
-import { parse, type DefaultTreeAdapterTypes as P } from 'parse5';
-import sax from 'sax';
+import { parse, parseFragment, type DefaultTreeAdapterTypes as P } from 'parse5';
 import { lowerAscii, tokenize, type Token, type TokenType } from './css-tokens.js';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
 
 interface Context {
   scripting: boolean; // JavaScript on: <noscript> is text
@@ -488,9 +489,9 @@ function percentDecode(s: string): Buffer {
 const isXmlType = (mime: string) => mime === 'image/svg+xml' || mime === 'application/xhtml+xml' || mime === 'text/xml' || mime === 'application/xml' || mime.endsWith('+xml');
 
 // A data: style sheet (css) or document (an HTML or XML one; another, an
-// image, stays), cleaned, or null when it cannot be: too deep, or XML this
-// cannot read. Written again in UTF-8 when it changes or when its bytes
-// could read otherwise.
+// image, stays), cleaned, or null when it cannot be: too deep, or XML with
+// a DTD of its own. Written again in UTF-8 when it changes or when its
+// bytes could read otherwise.
 export function cleanDataUrl(url: string, kind: 'css' | 'document', ctx: Context): string | null {
   const m = /^[\t\n\f\r ]*data:([^,]*),([\s\S]*)$/i.exec(url);
   if (!m) return url;
@@ -518,7 +519,6 @@ interface Attr {
   value: string;
   namespace?: string;
   prefix?: string;
-  qname?: string; // XML: the name as written
 }
 
 const SVG_REFERENCES = new Set(['fill', 'stroke', 'marker-start', 'marker-mid', 'marker-end', 'clip-path', 'mask', 'filter']);
@@ -607,7 +607,7 @@ const escapeAttr = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;
 const escapeText = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function startTag(name: string, attrs: Attr[], selfClosing: boolean): string {
-  const list = attrs.map((a) => ` ${a.qname ?? (a.prefix ? `${a.prefix}:${a.name}` : a.name)}="${escapeAttr(a.value)}"`).join('');
+  const list = attrs.map((a) => ` ${a.prefix ? `${a.prefix}:${a.name}` : a.name}="${escapeAttr(a.value)}"`).join('');
   return `<${name}${list}${selfClosing ? ' /' : ''}>`;
 }
 
@@ -649,66 +649,136 @@ export function cleanHtml(html: string, ctx: Context): string {
 
 // --- XML (SVG and XHTML documents) ---
 
-// Errors sax reports since 2.0.0 and reads on from. Chromium shows such a
-// document up to the error, and loads what comes before it: left as it is,
-// it would load what is cleaned here.
-const READ_ON = /^(?:Duplicate attribute|More than one root tag|Processing instruction without a name|XML declaration not at the start|Invalid XML declaration|Empty document)/;
+// Chromium stops reading an XML document at its first error, but shows and
+// loads what comes before it, and reads on from some errors (a prefix that
+// is not declared, an entity it does not know). So one with errors is
+// cleaned as another is: read here up to what fits none of these, past
+// which Chromium does not read either, and edited only where something must
+// go, for its errors to show as they are.
+const XML_TOKEN = /([^<]+)|<!\[CDATA\[([^]*?)\]\]>|<!--[^]*?-->|<\?[^]*?\?>|<!DOCTYPE[^"'[>]*(?:(?:"[^"]*"|'[^']*')[^"'[>]*)*([[>])|<(\/?)([^\0- <>/="'!?]+)/y;
+const XML_ATTRIBUTE = /[ \t\r\n]+([^\0- <>/="']+)[ \t\r\n]*=[ \t\r\n]*("[^"<]*"|'[^'<]*')/y;
+// A tag cut after a space, by the end of the document or a control
+// character, still makes its element.
+const XML_TAG_END = /[ \t\r\n]*(\/?)>|[ \t\r\n]+(?![\t\n\r -\uffff])/y;
 
-// An XML document cleaned as HTML is, written again from its parse; null
-// when it cannot be read here: not well-formed, or with a DTD of its own,
-// whose entities only the browser would expand.
-export function cleanXml(xml: string, ctx: Context): string | null {
-  const parser = sax.parser(true, { xmlns: true });
-  // XHTML's named characters, which Chromium knows from the doctype.
-  parser.ENTITIES = { ...sax.ENTITIES };
-  const out: string[] = [];
-  const open: { selfClosing: boolean; style: boolean }[] = [];
-  let style: string | null = null;
-  let changed = false;
-  parser.onerror = (e) => {
-    if (!READ_ON.test(e.message)) throw e;
-    parser.resume();
-  };
-  parser.ondoctype = (d) => {
-    if (d.includes('[')) throw new Error('a DTD of its own');
-    out.push(`<!DOCTYPE${d}>`);
-  };
-  parser.onprocessinginstruction = ({ name, body }) => {
-    if (name === 'xml') out.push(`<?xml ${body.replace(/encoding\s*=\s*(["'])[^"']*\1/i, 'encoding="UTF-8"')}?>`);
-    else out.push(`<?${name}${body ? ` ${body}` : ''}?>`);
-  };
-  parser.oncomment = (c) => out.push(`<!--${c}-->`);
-  parser.onopentag = (tag) => {
-    const attrs: Attr[] = Object.values(tag.attributes).map((a) => ({ name: a.local || a.name, value: a.value, namespace: a.uri || undefined, qname: a.name }));
-    const kept = cleanAttributes(tag.uri, tag.local, attrs, ctx);
-    if (kept) changed = true;
-    out.push(startTag(tag.name, kept ?? attrs, false).replace(/>$/, tag.isSelfClosing ? '/>' : '>'));
-    const isStyle = tag.local === 'style' && (tag.uri === SVG_NS || tag.uri === HTML_NS);
-    open.push({ selfClosing: tag.isSelfClosing, style: isStyle });
-    if (isStyle && !tag.isSelfClosing) style = '';
-  };
-  const text = (t: string) => {
-    if (style !== null) style += t;
-    else out.push(escapeText(t));
-  };
-  parser.ontext = text;
-  parser.oncdata = text;
-  parser.onclosetag = (name) => {
-    const top = open.pop();
-    if (top?.style && style !== null) {
-      const cleaned = ctx.css ? ctx.css(style) : cleanCss(style, ctx);
-      if (cleaned !== style) changed = true;
-      out.push(escapeText(cleaned));
-      style = null;
-    }
-    if (!top?.selfClosing) out.push(`</${name}>`);
-  };
-  try {
-    parser.write(xml).close();
-  } catch {
-    return null;
+const XML_CHARACTERS = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]]);
+
+// The character HTML gives a name, if it gives it one: of one or two UTF-16
+// units, where another name stays as it is or loses its start (&notit;).
+const htmlCharacters = new Map<string, string | undefined>();
+function htmlCharacter(name: string): string | undefined {
+  if (!htmlCharacters.has(name)) {
+    const text = (parseFragment(`&${name};`).childNodes[0] as P.TextNode).value;
+    htmlCharacters.set(name, text.length < 3 ? text : undefined);
   }
-  return changed ? out.join('') : xml;
+  return htmlCharacters.get(name);
+}
+
+// Chromium passes over an entity it does not know, where it does not stop.
+const unescapeXml = (text: string) =>
+  text.replace(/&(?:#(\d+)|#x([\da-f]+)|([^ \t\r\n;&<]+));/gi, (_, decimal?: string, hex?: string, name?: string) => {
+    if (name) return XML_CHARACTERS.get(name) ?? htmlCharacter(name) ?? '';
+    const code = decimal ? parseInt(decimal, 10) : parseInt(hex!, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  });
+
+const escapeXmlAttr = (v: string) => escapeText(v).replace(/["\t\n\r]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+interface OpenElement {
+  prefixes: string[]; // it declares
+  style?: { from: number; to: number; text: string }[]; // the text of a style element
+}
+
+// An XML document cleaned as HTML is; null for one with a DTD of its own,
+// whose entities and default attributes only the browser would add. The
+// named characters of HTML are written as numbers: WebKit 534 knew them in
+// any document, Chromium knows them from the doctypes of XHTML alone.
+export function cleanXml(xml: string, ctx: Context): string | null {
+  const edits: Edit[] = [];
+  const open: OpenElement[] = [];
+  const namespaces = new Map<string, string[]>(); // of each prefix, the last in force
+  let root = false;
+  let at = 0;
+  const next = (what: RegExp) => {
+    what.lastIndex = at;
+    const m = what.exec(xml);
+    if (m) at = what.lastIndex;
+    return m;
+  };
+  const numbers = (from: number, to: number) => {
+    for (const m of xml.slice(from, to).matchAll(/&([a-z][a-z\d]*);/gi)) {
+      const c = XML_CHARACTERS.has(m[1]!) ? undefined : htmlCharacter(m[1]!);
+      if (c) edits.push([from + m.index, from + m.index + m[0].length, Array.from(c, (x) => `&#${x.codePointAt(0)};`).join('')]);
+    }
+  };
+  const close = ({ prefixes, style }: OpenElement) => {
+    for (const p of prefixes) namespaces.get(p)!.pop();
+    if (!style) return;
+    const css = style.map((t) => t.text).join('');
+    const cleaned = ctx.css ? ctx.css(css) : cleanCss(css, ctx);
+    style.forEach(({ from, to }, i) => {
+      if (cleaned !== css) edits.push([from, to, i ? '' : escapeText(cleaned)]);
+      else if (xml[from] !== '<') numbers(from, to); // not a CDATA section
+    });
+  };
+  reading: for (let token; (token = next(XML_TOKEN)); ) {
+    const [, text, cdata, doctype, closing, name] = token;
+    if (text !== undefined || cdata !== undefined) {
+      const style = open.at(-1)?.style;
+      if (style) style.push({ from: token.index, to: at, text: cdata ?? unescapeXml(text!) });
+      else if (text) numbers(token.index, at);
+    } else if (doctype === '[') {
+      if (!root) return null;
+      break;
+    } else if (closing) {
+      if (!next(XML_TAG_END)) break;
+      const element = open.pop();
+      if (element) close(element);
+    } else if (name) {
+      root = true;
+      const attrs = new Map<string, { attr: Attr; value: string; from: number; quote: number; to: number }>();
+      const prefixes: string[] = [];
+      for (let a; (a = next(XML_ATTRIBUTE)); ) {
+        const qname = a[1]!;
+        const value = unescapeXml(a[2]!.slice(1, -1).replace(/\r\n|[\t\n\r]/g, ' '));
+        const prefix = /^xmlns(?::|$)(.*)/.exec(qname)?.[1];
+        // Refused by Chromium, which reads on: the prefix stays as it was.
+        if (prefix !== undefined && (prefix === 'xml' || prefix === 'xmlns' || value === XML_NS || value === XMLNS_NS || (prefix && !value))) continue;
+        if (attrs.has(qname)) break reading;
+        attrs.set(qname, { attr: { name: qname, value }, value, from: a.index, quote: at - a[2]!.length, to: at });
+        if (prefix === undefined) continue;
+        prefixes.push(prefix);
+        if (!namespaces.has(prefix)) namespaces.set(prefix, []);
+        namespaces.get(prefix)!.push(value);
+      }
+      const end = next(XML_TAG_END);
+      if (!end) break;
+      // A name of two colons is one without a prefix.
+      const [, prefix = '', local = name] = /^([^:]+):([^:]+)$/.exec(name) ?? [];
+      const ns = namespaces.get(prefix)?.at(-1) ?? '';
+      const list = [...attrs.values()].map((a) => a.attr);
+      cleanAttributes(ns, local, list, ctx);
+      const kept = new Set(list);
+      for (const { attr, value, from, quote, to } of attrs.values()) {
+        if (!kept.has(attr)) edits.push([from, to, '']);
+        else if (attr.value !== value) edits.push([quote, to, `"${escapeXmlAttr(attr.value)}"`]);
+        else numbers(quote, to);
+      }
+      const isStyle = local === 'style' && (ns === SVG_NS || ns === HTML_NS);
+      if (end[1]) close({ prefixes });
+      else open.push({ prefixes, style: isStyle ? [] : undefined });
+    } else if (token[0].startsWith('<?xml-stylesheet')) {
+      // A data: style sheet, as that of a link.
+      for (const m of token[0].matchAll(/[ \t\r\n]href[ \t\r\n]*=[ \t\r\n]*("[^"]*"|'[^']*')/g)) {
+        const href = unescapeXml(m[1]!.slice(1, -1));
+        const cleaned = isData(href) ? (cleanDataUrl(href, 'css', ctx) ?? 'data:text/css,') : href;
+        const to = token.index + m.index + m[0].length;
+        if (cleaned !== href) edits.push([to - m[1]!.length, to, `"${escapeXmlAttr(cleaned)}"`]);
+      }
+    }
+  }
+  for (const element of open) close(element); // left open where the reading ends
+  return applyEdits(xml, edits);
 }
 
 // --- Documents ---
@@ -764,7 +834,8 @@ export function cleanDocument(body: Buffer, contentType: string | undefined, scr
     const text = decode(body, encoding);
     const cleaned = cleanXml(text, ctx);
     if (cleaned === null || cleaned === text) return { body, contentType: `${mime}; charset=${encoding}`, changed: false, guessed: false };
-    return { body: Buffer.from(cleaned, 'utf8'), contentType: `${mime}; charset=utf-8`, changed: true, guessed: false };
+    const e = encode(cleaned, encoding);
+    return { body: e.body, contentType: `${mime}; charset=${e.encoding}`, changed: true, guessed: false };
   }
   return undefined;
 }

@@ -105,6 +105,14 @@ test('XML that is not an invoice, or not XML at all, is refused with the reason'
   const truncated = new TextDecoder().decode(invoiceXml).slice(0, 900);
   assert.match(refusal(() => readInvoice(new TextEncoder().encode(truncated))).message, /cannot be read/);
   assert.match(refusal(() => readInvoice(new TextEncoder().encode('%PDF-1.7\nnot an invoice at all\n'))).message, /cannot be read/);
+  const invoice = new TextDecoder().decode(invoiceXml);
+  for (const [xml, reason] of [
+    [`\n${invoice}`, /declaration not at the start/],
+    [`${invoice}<a/>`, /More than one root/],
+    [invoice.replace('<rsm:CrossIndustryInvoice', '$& a="1" a="2"'), /Duplicate attribute/],
+  ] as const) {
+    assert.match(refusal(() => readInvoice(new TextEncoder().encode(xml))).message, reason);
+  }
 });
 
 test('a DOCTYPE is refused: an invoice needs none, and it is the way in', () => {

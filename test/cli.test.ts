@@ -1747,7 +1747,9 @@ describe('security', () => {
     const s = createServer((req, res) => {
       seen.push(req.url ?? '');
       if (req.url === '/page.html') return res.writeHead(200, { 'content-type': 'text/html' }).end(page('page', true));
-      if (req.url === '/frame.html') return res.writeHead(200, { 'content-type': 'text/html' }).end(`<img srcset="${u}/frame-srcset.png 1x"><img src="${u}/frame-img.png">`);
+      if (req.url === '/frame.html') return res.writeHead(200, { 'content-type': 'text/html' }).end(`<img srcset="${u}/frame-srcset.png 1x"><img src="${u}/frame-img.png"><iframe src="${u}/frame.svg"></iframe>`);
+      // Never closed: Chromium shows what comes before its error.
+      if (req.url === '/frame.svg') return res.writeHead(200, { 'content-type': 'image/svg+xml' }).end(`<svg xmlns="http://www.w3.org/2000/svg"><image href="${u}/frame-svg2.png" width="10" height="10"/>`);
       // Japanese in Shift_JIS, which Chromium would guess: 日本語のテキストです。これは文字コードの自動判定のための文章です。
       if (req.url === '/sjis.html') {
         return res.writeHead(200, { 'content-type': 'text/html' }).end(Buffer.concat([
@@ -1789,7 +1791,7 @@ describe('security', () => {
       seen.length = 0;
       const r = await run(['-q', '--disable-javascript', `${u}/page.html`, join(dir, 'loads.pdf')]);
       assert.equal(r.code, 0, r.stderr);
-      assert.deepEqual(seen.sort(), ['/frame-img.png', '/frame.html', '/page-font.woff', '/page-font.woff2', '/page-img.png', '/page.html']);
+      assert.deepEqual(seen.sort(), ['/frame-img.png', '/frame.html', '/frame.svg', '/page-font.woff', '/page-font.woff2', '/page-img.png', '/page.html']);
       // A page whose type declares no charset, which Chromium would read in
       // Shift_JIS: read in windows-1252, ソ ends in a backslash that takes
       // the image-set( into a string. Served in windows-1252, as a file is
