@@ -86,10 +86,11 @@ function measure(e: Element): Box | null {
   // as Chromium sends it to another origin.
   const page = new URL(f.ownerDocument.URL);
   const policy = (f.referrerPolicy || f.ownerDocument.querySelector<HTMLMetaElement>('meta[name="referrer" i]')?.content || '').toLowerCase();
-  const target = /^https?:/i.test(f.src) ? new URL(f.src) : null;
+  const src = e instanceof HTMLObjectElement ? e.data : f.src;
+  const target = /^https?:/i.test(src) ? new URL(src) : null;
   const withheld = policy === 'no-referrer' || policy === 'same-origin' || (page.protocol === 'https:' && target?.protocol === 'http:' && policy !== 'unsafe-url' && policy !== 'no-referrer-when-downgrade');
   return {
-    url: f.src,
+    url: src,
     referer: /^https?:$/.test(page.protocol) && target && !withheld ? `${page.origin}/` : undefined,
     inset: {
       top: px('border-top-width') + px('padding-top'),
@@ -132,7 +133,11 @@ async function layOver(e: Element, tag: string, n: number, place: string, value:
     o.height = picture.height;
     o.getContext('2d')?.drawImage(picture, 0, 0);
   }
-  (root instanceof ShadowRoot ? root : doc.body ?? doc.documentElement).append(o);
+  // Beside the body, not in it, where it would be the last child in place of
+  // the page's (.page:last-child { page-break-after: auto }): the link before,
+  // as after a last page break it would add a page; the canvas over all.
+  if (root instanceof ShadowRoot) root.append(o);
+  else doc.documentElement.insertBefore(o, tag === 'a' ? doc.body : null);
   const want = e.getBoundingClientRect();
   const got = o.getBoundingClientRect();
   const [top, right, bottom, left] = inset as [number, number, number, number];
@@ -241,7 +246,7 @@ export async function markFrames(lp: LoadedPage): Promise<FrameMark[]> {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync('#pdfkiln-frame-scale::before, #pdfkiln-frame-scale::after { content: none !important; display: none !important; }');
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-      (document.body ?? document.documentElement).append(a);
+      document.documentElement.insertBefore(a, document.body);
     }, SCALE_MARK).catch(() => {});
   }
   return marks;
@@ -250,6 +255,74 @@ export async function markFrames(lp: LoadedPage): Promise<FrameMark[]> {
 // The frames loaded apart for one page, at most AT_ONCE at a time.
 export function printer(): (key: string, job: () => Promise<Uint8Array | null>) => Promise<Uint8Array | null> {
   return pool<Uint8Array>();
+}
+
+// Runs in a frame loaded apart, before it prints. A page there, Chromium
+// cuts it into pages, and the first alone is kept: what did not fit whole
+// above the frame's bottom, or followed a page break, was lost. Size
+// containment makes a box one block, which Chromium cuts nowhere, as a
+// frame in its page: the root, and the boxes placed against the frame,
+// which are laid out aside from it. It also keeps from the frame what the
+// body gives it, its background, its overflow and its direction: the root
+// takes them. And no @page rule applies to a frame, nor is it shrunk to
+// hold what is wider than itself; a body that is positioned or painted over
+// its root's background still is.
+function printAsFrame(): void {
+  const root = document.documentElement;
+  const body = document.body;
+  if (!(root instanceof HTMLElement)) return;
+  const set = (el: HTMLElement, p: string, v: string) => el.style.setProperty(p, v, 'important');
+  const rs = getComputedStyle(root);
+  const bs = body && getComputedStyle(body);
+  const aside = Array.from(root.querySelectorAll('*')).filter((el): el is HTMLElement => el instanceof HTMLElement
+    && getComputedStyle(el).position === 'absolute' && (!el.offsetParent || (el.offsetParent === body && bs.position === 'static')));
+  // Their sizes, read before any is set.
+  const boxes = [root, ...aside].map((el) => ({ el, width: parseFloat(getComputedStyle(el).width), height: getComputedStyle(el).height }));
+  for (const el of [body, ...boxes.map((b) => b.el)]) if (el) set(el, 'transition', 'none');
+  const contained = (s: CSSStyleDeclaration) => s.contain !== 'none' || s.containerType !== 'normal';
+  const painted = (s: CSSStyleDeclaration) => s.backgroundImage !== 'none' || !/^(transparent|rgba\(.*, 0\))$/.test(s.backgroundColor);
+  if (bs && !contained(rs) && !contained(bs)) {
+    const give = (props: string[]) => {
+      const values = props.map((p) => bs.getPropertyValue(p));
+      props.forEach((p, i) => set(root, p, values[i]!));
+    };
+    if (!painted(rs) && painted(bs)) {
+      give(['color', 'image', 'position', 'size', 'repeat', 'origin', 'clip', 'attachment', 'blend-mode'].map((p) => `background-${p}`));
+      set(body, 'background', 'none');
+    }
+    if (rs.overflowX === 'visible' && rs.overflowY === 'visible') {
+      give(['overflow-x', 'overflow-y']);
+      set(body, 'overflow', 'visible');
+    }
+    give(['direction', 'writing-mode', 'text-orientation']);
+  }
+  for (const { el, width, height } of boxes) {
+    // A fixed background is laid on the frame, not on all its content.
+    set(el, 'min-height', el === root && /fixed/.test(rs.backgroundAttachment) ? `${innerHeight}px` : height);
+    // As read, six digits, a width could be short by the last word.
+    if (el !== root) set(el, 'width', `${width + 0.02}px`);
+    set(el, 'contain', 'size');
+  }
+  // What passes the frame's sides is cut there: by the body, once it takes
+  // the frame's width, its margins made padding, which shows nothing.
+  if (bs?.overflowX === 'visible' && root.scrollWidth > innerWidth && bs.position === 'static' && !painted(bs)
+    && parseFloat(bs.borderLeftWidth) + parseFloat(bs.borderRightWidth) === 0) {
+    const r = body.getBoundingClientRect();
+    const left = r.left + parseFloat(bs.paddingLeft);
+    const right = r.right - parseFloat(bs.paddingRight);
+    const px = { width: right - left, 'min-width': 0, 'padding-left': Math.max(0, left), 'padding-right': Math.max(0, innerWidth - right), 'margin-left': 0, 'margin-right': 0 };
+    for (const [p, v] of Object.entries(px)) set(body, p, `${v}px`);
+    set(body, 'max-width', 'none');
+    set(body, 'box-sizing', 'content-box');
+    // From the frame's side, not from inside the root's padding.
+    const now = body.getBoundingClientRect();
+    set(body, 'margin-left', `${-now.left}px`);
+    set(body, 'margin-right', `${now.right - innerWidth}px`);
+    set(body, 'overflow-x', 'clip');
+  }
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@page { size: auto !important; margin: 0 !important }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
 
 // A frame printed apart, on a page of its content's size in CSS pixels, as
@@ -262,6 +335,7 @@ export async function printApart(lp: LoadedPage, mark: FrameMark, width: number,
     if (!apart.ok) return null;
     await emulate(apart, depth - mark.depth);
     await apart.cdp.send('Emulation.setEmulatedMedia', { media: 'print' });
+    await apart.page.evaluate(printAsFrame).catch(() => {});
     return await apart.page.pdf({
       width: `${width}px`,
       height: `${height}px`,

@@ -361,6 +361,15 @@ before(async () => {
     if (path === '/frame/empty') return html('<html><body></body></html>');
     if (path === '/frame/margin') return html('<!DOCTYPE html><title>t</title><p style="margin-top: 100px">inside</p>');
     if (path === '/frame/holder') return html(holder('/frame/margin'));
+    // A frame that Chromium would cut into pages, were it a page: a page
+    // break, a block kept whole and one placed against the frame, both past
+    // its bottom; wider than itself, with a page margin.
+    if (path === '/frame/cut') {
+      return html('<!DOCTYPE html><title>t</title><style>@page { margin: 2cm } body { margin: 8px; background: #fdd } p { margin: 0 0 8px } #wide { width: 900px; height: 10px; background: #060 }'
+        + ' #whole { break-inside: avoid; width: 200px; height: 300px; background: #c60 } #aside { position: absolute; left: 300px; top: 100px; width: 100px; height: 200px; background: #99f }</style>'
+        + '<p>FIRST</p><div id="wide"></div><p style="page-break-before: always">AFTER</p><div id="whole">WHOLE</div><div id="aside">ASIDE</div>');
+    }
+    if (path === '/frame/cut-holder') return html(holder('/frame/cut'));
     // A header page of the web.
     if (path === '/web-header') return html('<!DOCTYPE html><p style="font: 12px sans-serif; margin: 0">WEB HEADER</p>');
     // An image of the input's host that goes to another site; a page that
@@ -2686,6 +2695,36 @@ print(json.dumps({"go": d[0].get_text("words")[0][:2], "page": l["page"], "x": w
     r = await run(['-q', page, outs[1]!]);
     assert.equal(r.code, 0, r.stderr);
     for (const out of outs) assert.ok(pagesText(out).some((text) => text.includes('FRAME TEXT')), out);
+  });
+
+  test('a frame of another origin in a page given as a file prints as in the page given by its address, uncut, in both modes', async (t) => {
+    if (!hasPyMuPDF) return t.skip('PyMuPDF missing');
+    // The words of each first page, and the share of their pixels that differ.
+    const script = 'import sys, json, pymupdf\na, b = [pymupdf.open(f)[0] for f in sys.argv[1:]]\np, q = [x.get_pixmap(dpi=72).samples for x in (a, b)]\n'
+      + 'd = sum(max(abs(p[i + c] - q[i + c]) for c in range(3)) > 40 for i in range(0, len(p), 3))\n'
+      + 'print(json.dumps({"words": [sorted(w[4] for w in x.get_text("words")) for x in (a, b)], "off": 3 * d / len(p)}))';
+    const page = file('frame-cut/page.html', holder(`${other}/frame/cut`));
+    for (const [mode, print] of [['native', (args: string[]) => native(['--allow-private-network', ...args])], ['wkhtmltopdf', (args: string[]) => run(['-q', ...args])]] as const) {
+      const outs = [join(dir, `frame-cut-${mode}.pdf`), join(dir, `frame-cut-${mode}-file.pdf`)];
+      for (const r of await Promise.all([print([`${base}/frame/cut-holder`, outs[0]!]), print([page, outs[1]!])])) assert.equal(r.code, 0, r.stderr);
+      const { words, off } = JSON.parse(execFileSync(python, ['-I', '-c', script, ...outs], { encoding: 'utf8' })) as { words: string[][]; off: number };
+      assert.deepEqual(words, [['AFTER', 'ASIDE', 'FIRST', 'WHOLE', 'before'], ['AFTER', 'ASIDE', 'FIRST', 'WHOLE', 'before']], mode);
+      assert.ok(off < 0.005, `${mode}: ${(100 * off).toFixed(2)} % of the pixels`);
+    }
+  });
+
+  test('a frame of another origin adds no page after the last page break; an <object> prints its page, in both modes', async (t) => {
+    if (!hasPyMuPDF) return t.skip('PyMuPDF missing');
+    const page = (name: string, css: string) => file(`frame-last/${name}.html`, `<!DOCTYPE html><title>t</title><style>.page { page-break-after: always } ${css}</style><div class="page">one<object type="text/html" data="${other}/frame/red" width="400" height="200"></object></div><div class="page">two</div>`);
+    for (const input of [page('always', ''), page('last', '.page:last-child { page-break-after: auto }')]) {
+      const outs = [join(dir, 'frame-last-native.pdf'), join(dir, 'frame-last-wk.pdf')];
+      for (const r of await Promise.all([native(['--allow-private-network', input, outs[0]!]), run(['-q', input, outs[1]!])])) assert.equal(r.code, 0, r.stderr);
+      for (const out of outs) {
+        const pages = pagesText(out);
+        assert.equal(pages.length, 2, `${input}: ${JSON.stringify(pages)}`);
+        assert.ok(pages[0]!.includes('FRAME TEXT'), `${out}: ${JSON.stringify(pages)}`);
+      }
+    }
   });
 
   test('frames left as Chromium leaves them: one that prints nothing, without failing; a sandboxed one, not loaded again', async (t) => {

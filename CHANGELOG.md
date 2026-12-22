@@ -22,6 +22,12 @@ Called as `wkhtmltopdf`, now as in wkhtmltopdf 0.12.6:
 - **The error of an XHTML page that is not well-formed** shows at the top of the page, above what was read of it. Up to 1.7.0, it was cut off, and so was what a script places above the `<body>`.
 - **A page in an `<iframe>`** keeps its top margin. Up to 1.7.0, its text came out too high by that margin.
 
+Bugs fixed, in a page given as a file (a path, or the standard input):
+
+- **A frame of another site** prints whole, down to its bottom. Up to 1.7.0, an image or a block that cannot be cut was lost when it passed the bottom of the frame, and so was what follows a page break in it; content wider than the frame was shrunk, where it is now cut at its side.
+- **An `<object>` that shows a page of another site** is printed. Up to 1.7.0, it stayed blank.
+- **A page break after the last block** adds no blank page when the page holds such a frame. Up to 1.7.0, it added one.
+
 ## 1.7.0
 
 Called as `pdfkiln`, what breaks:
