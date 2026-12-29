@@ -7,6 +7,10 @@ the exact command line an application passed to wkhtmltopdf 0.12.6.
 A template is versioned here only if its license allows it; its source and
 license are written next to it, in `SOURCE.md` and `manifest.json`.
 
+The [MIT license](../LICENSE) of PDFKiln covers its own code, not these
+templates: each keeps its own license (LGPL-3.0 for Odoo, GPL-3.0 for parts of
+ERPNext, MIT for Sylius...). They are test data, never part of the packages.
+
 ## Layout of an entry
 
 ```
