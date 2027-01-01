@@ -1,16 +1,13 @@
 # Chromium's pin moves with a pdfkiln version (scripts/update-chromium.ts).
 # One grouped pull request per ecosystem, security fixes grouped too. Dependabot
 # only opens pull requests: merging stays manual and releases stay manual
-# (tags or workflow_dispatch). The cooldown keeps versions younger than three
-# days out, like pnpm's minimumReleaseAge.
+# (tags or workflow_dispatch).
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
-    cooldown:
-      default-days: 3
     groups:
       npm:
         patterns: ["*"]
@@ -21,8 +18,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    cooldown:
-      default-days: 3
     groups:
       github-actions:
         patterns: ["*"]
